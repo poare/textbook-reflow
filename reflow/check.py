@@ -158,10 +158,12 @@ def compare(book, ocr, body=10.0, matrices=()):
     for n, ps in pairs.items():
         for why in geometry(ps, k, n in matrices):
             flag(n, why)
-    for n, s in spans.items():
+    for n, s in list(spans.items()):
         s.sort()
         if n in flags:
-            spans[n] = _bracket(match, extent[n], len(book)) or _densest(s)
+            spans[n] = _bracket(match, extent[n], len(book)) or (_densest(s) if s else [])
+        if not spans[n]:
+            del spans[n]                        # nothing in the book corresponds to it
     res = Result(flags, spans, book)
     res.diffs = _merge(diffs, book)
     res.matched = equal / max(1, len(book))

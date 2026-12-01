@@ -56,7 +56,17 @@ def run_chunk(pdf, chunk, work, dpi=192, log=print):
 
 def clean(text):
     """Mechanical fixes to Marker's Markdown."""
-    text = re.sub(r"^(\s*)\d+\. (\d+)\. ", r"\1\2. ", text, flags=re.M)      # "1. 8. ..." -> "8. ..."
+    # Marker numbers lists itself, before the book's own label: keep the label, as text, so nothing renumbers it
+    label = r"\(?(?:[a-z]|[ivx]{1,4}|\d{1,3})[.)]"
+
+    def outer(m):
+        mine, book = m[1].strip("(). "), m[2].strip("(). ")
+        if mine.isdigit() and not book.isdigit() and len(book) == 1 and int(mine) != ord(book) - 96:
+            return m[0]                         # "3. (a)": exercise 3, part (a)
+        return m[2]
+
+    text = re.sub(r"^[ \t]*([-*+]|\(?\w{1,3}[.)])[ \t]+(%s[ \t])" % label, outer, text, flags=re.M)
+    text = re.sub(r"^[ \t]*(\(?(?:[a-z]|[ivx]{1,4}|\d{1,3}))([.)])(?=[ \t])", r"\n\1\\\2", text, flags=re.M)
     text = text.replace("$$$$", "$$\n\n$$")
     return text
 

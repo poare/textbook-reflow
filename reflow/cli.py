@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import build, check, glyphs, ocr
+from . import build, check, glyphs, ink, ocr
 from .repair import Cropper
 
 
@@ -139,11 +139,13 @@ def main(argv=None):
     ap.add_argument("--device", action="append", metavar="NAME",
                     help=f"{', '.join(build.DEVICES)}, or WxH in inches; repeatable (default: paperwhite)")
     ap.add_argument("--pages", help="1-based PDF pages, e.g. 30-55,149 (default: all)")
-    ap.add_argument("--size", type=int, default=10, choices=(10, 11, 12), help="body text in points (default 10)")
-    ap.add_argument("--out", type=Path, default=Path("."), help="output folder (default: current)")
-    ap.add_argument("--work", type=Path, help="work folder (default: <out>/<book>.reflow)")
+    ap.add_argument("--size", type=float, default=10, help="body text in points (default 10; 8, 9, 10, 11, 12, 14, 17 "
+                    "or 20, or any size with --ink)")
+    ap.add_argument("--out", type=Path, help="folder for the results, one subfolder per device (default: the book's folder)")
+    ap.add_argument("--work", type=Path, help="folder for intermediate files (default: ~/.cache/textbook-reflow/<book>)")
     ap.add_argument("--dpi", type=int, default=192, help="OCR resolution (default 192)")
     ap.add_argument("--chunk", type=int, default=20, help="pages per OCR chunk (default 20)")
+    ap.add_argument("--ink", action="store_true", help="rearrange the page images themselves: for scans, no OCR of the math")
     ap.add_argument("--unchecked", action="store_true",
                     help="skip the check, for scans and other books it cannot read")
     args = ap.parse_args(argv)
@@ -152,23 +154,43 @@ def main(argv=None):
     pdf = args.pdf.resolve()
     if not pdf.exists():
         raise SystemExit(f"no such file: {pdf}")
-    missing = ocr.check_tools() + [t for t in ("pandoc", "pdflatex", "pdftoppm", "pdfinfo")
+    if not args.ink and not args.unchecked:
+        sample = parse_pages(args.pages, page_count(pdf))
+        sample = sample[len(sample) // 4:][:10]
+        frac = glyphs.tex_fraction(glyphs.read(pdf, set(sample)))
+        args.ink = frac < 0.9
+        log(f"{pdf.name}: {frac:.0%} of sampled glyphs in Computer Modern/AMS fonts: "
+            + ("rearranging the page images (--ink)" if args.ink else "re-typesetting with the glyph check"))
+    if not args.ink:
+        if args.size not in build.SIZES:
+            raise SystemExit(f"--size must be one of {', '.join(map(str, build.SIZES))} (any size works with --ink)")
+        args.size = int(args.size)
+    missing = ([] if args.ink else ocr.check_tools()) + [t for t in ("pdflatex", "pdftoppm", "pdftotext", "pdfinfo") + (() if args.ink else ("pandoc",))
                                    if not shutil.which(t)]
     if missing:
         raise SystemExit("missing: " + ", ".join(missing))
     devices = [build.parse_device(d) for d in (args.device or ["paperwhite"])]
     pages = parse_pages(args.pages, page_count(pdf))
-    work = (args.work or args.out / f"{pdf.stem}.reflow").resolve()
+    args.out = (args.out or pdf.parent).resolve()
+    work = (args.work or Path.home() / ".cache" / "textbook-reflow" / pdf.stem).resolve()
     (work / "ocr").mkdir(parents=True, exist_ok=True)
-    args.out.mkdir(parents=True, exist_ok=True)
+    results = []
+    file = f"{pdf.stem} (pp. {args.pages}).pdf" if args.pages else pdf.name     # an extract never replaces the whole book
+    for name, dims in devices:
+        folder = args.out / build.FOLDERS.get(name, name)
+        folder.mkdir(parents=True, exist_ok=True)
+        if (folder / file) == pdf:
+            raise SystemExit("the result would overwrite the book itself; choose another --out")
+        results.append((name, folder / file, dims))
 
-    if not args.unchecked:
-        sample = pages[len(pages) // 4:][:10]
-        frac = glyphs.tex_fraction(glyphs.read(pdf, set(sample)))
-        log(f"{pdf.name}: {len(pages)} pages, {frac:.0%} of sampled glyphs in Computer Modern/AMS fonts")
-        if frac < 0.9:
-            raise SystemExit("This PDF has no TeX glyphs to check against (a scan, or other fonts).\n"
-                             "--unchecked converts it anyway, with no protection against OCR errors.")
+    if args.ink:
+        report = ink.convert(pdf, pages, work, [(out, dims) for _, out, dims in results], args.size, log)
+        (work / "report.json").write_text(json.dumps(report, indent=1))
+        bad = ink.write_report(report, work / "report.md", pdf)
+        for k, v in bad.items():
+            log(f"  PROBLEM  {k}: {v}")
+        log(("" if bad else "No problems found. ") + f"Report: {work / 'report.md'}")
+        return 1 if bad else 0
 
     asts, reports, streams = [], [], {}
     for n, chunk in enumerate(chunks(pages, args.chunk)):
@@ -191,15 +213,14 @@ def main(argv=None):
     whole = build.mark_chunks(asts)
 
     built = []
-    for name, dims in devices:
-        out = args.out.resolve() / f"{pdf.stem}_{name}.pdf"
+    for name, out, dims in results:
         b = build.build(whole, work, pdf, out, dims, args.size, pdf.stem)
         b["off_page"] = []
         if streams:
             diffs, b["off_page"] = check.final(streams, out, args.size)
             for n, d in diffs.items():
-                reports[n]["final"][out.name] = d
-        built.append((out.name, b))
+                reports[n]["final"][name] = d
+        built.append((name, b))
         log(f"wrote {out}")
     report = work / "report.md"
     (work / "report.json").write_text(json.dumps(reports, indent=1))

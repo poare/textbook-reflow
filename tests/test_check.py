@@ -163,3 +163,10 @@ def test_unreadable_book_is_refused(tmp_path):
     subprocess.run(["pdflatex", "-interaction=nonstopmode", "t.tex"], cwd=tmp_path, stdout=subprocess.DEVNULL, check=True)
     from reflow import glyphs
     assert glyphs.tex_fraction(glyphs.read(tmp_path / "t.pdf")) == 0
+
+
+def test_list_labels_are_kept():
+    text = "1. 8. First.\n2. 9. Second.\n\n1. (a) One.\n- (b) Two.\n\n5. Plain.\n6. Plain too.\n\n7. (a) Part.\n"
+    plain = subprocess.run(["pandoc", "-f", ocr.PANDOC_FROM, "-t", "plain"], input=ocr.clean(text),
+                           capture_output=True, text=True).stdout
+    assert plain.split() == "8. First. 9. Second. (a) One. (b) Two. 5. Plain. 6. Plain too. 7. (a) Part.".split()

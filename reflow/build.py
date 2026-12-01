@@ -1,6 +1,7 @@
 """Corrected text -> PDF at the size of a device's screen."""
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,6 +12,12 @@ DEVICES = {
     "paperwhite": (4.21, 5.60, 0.15),       # Kindle Paperwhite 12: 1264 x 1680, 300 ppi
     "move": (3.61, 6.42, 0.12),             # reMarkable Paper Pro Move: 954 x 1696, 264 ppi
 }
+
+
+SIZES = (8, 9, 10, 11, 12, 14, 17, 20)            # what the extarticle class offers
+
+
+FOLDERS = {"move": "remarkable-move"}              # output folder, where it differs from the device name
 
 
 def parse_device(s):
@@ -38,7 +45,7 @@ def mark_chunks(asts):
 
 def build(ast, work, pdf, out, device, size, title):
     w, h, margin = device
-    stem = "book_" + re.sub(r"\W", "_", Path(out).stem)
+    stem = "book_" + re.sub(r"\W", "_", Path(out).parent.name + "_" + Path(out).stem)
     link = work / "book.pdf"
     if link.is_symlink():
         link.unlink()
@@ -60,7 +67,7 @@ def build(ast, work, pdf, out, device, size, title):
     log = (work / f"{stem}.log").read_text(errors="replace")
     if not made.exists():
         raise RuntimeError(f"pdflatex produced no PDF; see {work / (stem + '.log')}")
-    made.replace(out)
+    shutil.move(made, out)
     shrunk = [float(b) / float(a) for a, b in re.findall(r"FITDISP ([\d.]+)pt ([\d.]+)pt", log)]
     over = [float(x) for x in re.findall(r"Overfull \\hbox \(([\d.]+)pt too wide", log)]
     return {"errors": re.findall(r"^! (.*)", log, re.M), "shrunk": len(shrunk), "smallest": min(shrunk, default=1.0),

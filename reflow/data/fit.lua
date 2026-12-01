@@ -46,7 +46,7 @@ function Blocks(bs)
       if p and p.t=='Para' and b.t=='Para' then
         local l, f = last(p), first(b)
         local open = l and ((l.t=='Str' and not l.text:match('[%.:;!?%)]$')) or l.t=='Math')
-        if isdisp(f) or (open and f and f.t=='Str' and f.text:match('^%l') and not f.text:match('^%l%)')) then
+        if isdisp(f) or (open and f and f.t=='Str' and f.text:match('^%l') and not f.text:match('^%l[%)%.]')) then
           p.content:insert(pandoc.Space()); p.content:extend(b.content); merged = true
         end
       end
