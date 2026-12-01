@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import numbers
+
 DATA = Path(__file__).with_name("data")
 
 # page width, page height, margin (inches)
@@ -43,7 +45,8 @@ def mark_chunks(asts):
     return whole
 
 
-def build(ast, work, pdf, out, device, size, title):
+def build(ast, work, pdf, out, device, size, title, tables=""):
+    """tables: from numbers.tables, once it is known which pages of the book each page of the output holds."""
     w, h, margin = device
     stem = "book_" + re.sub(r"\W", "_", Path(out).parent.name + "_" + Path(out).stem)
     link = work / "book.pdf"
@@ -56,7 +59,8 @@ def build(ast, work, pdf, out, device, size, title):
     tex = work / f"{stem}.tex"
     head = (DATA / "book.tex").read_text()
     title = re.sub(r"[^\w\s.,()-]", " ", title)
-    for a, b in (("SIZE", size), ("WIDTH", w), ("HEIGHT", h), ("MARGIN", margin), ("TITLE", title)):
+    for a, b in (("SIZE", size), ("WIDTH", w), ("HEIGHT", h), ("GEOMETRY", numbers.geometry(margin)),
+                 ("TITLE", title), ("PREAMBLE", numbers.PREAMBLE), ("TABLES", tables)):
         head = head.replace(f"@{a}@", str(b))
     tex.write_text(head + body + "\n\\end{document}\n")
     made = work / f"{stem}.pdf"

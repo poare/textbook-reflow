@@ -120,3 +120,47 @@ def test_short_line_gets_its_own_baseline():
     assert lines[-1].blobs == last
     assert not any(ink.off_line(c, l.base, l.blobs, em) for l in lines for c in l.blobs)
     assert ink.off_line(last[0], 1200, lines[2].blobs + last, em)
+
+
+def line_of(n, base, count, x=400):
+    return [ink.Blob(n + k, x + 45 * k, base - 40, x + 45 * k + 35, base) for k in range(count)]
+
+
+def test_last_short_row_far_from_every_line():
+    em = 83
+    text = [b for i, y in enumerate((1000, 1100, 1200)) for b in line_of(100 * i, y, 50)]
+    row = [ink.Blob(901, 1500, 1418, 1552, 1424), ink.Blob(902, 1500, 1432, 1552, 1438), ink.Blob(903, 1580, 1394, 1615, 1450)]
+    lines, stray = ink.column_lines(text + row, [], 1, em, set(), 4000)
+    assert stray == [] and lines[-1].base == 1450 and sorted(b.id for b in lines[-1].blobs) == [901, 902, 903]
+
+
+def test_fraction_stays_together():
+    em = 83
+    text = line_of(0, 1000, 20) + line_of(100, 1000, 20, 1500) + [b for i, y in enumerate((1200, 1300)) for b in line_of(200 + 100 * i, y, 50)]
+    fraction = [ink.Blob(901, 1380, 976, 1430, 982), ink.Blob(902, 1390, 900, 1420, 956), ink.Blob(903, 1385, 1000, 1425, 1040)]
+    lines, _ = ink.column_lines(text + fraction, [], 1, em, set(), 4000)
+    assert {901, 902, 903} <= {b.id for b in lines[0].blobs}
+
+
+def test_lower_limit_belongs_to_the_integral():
+    em = 83
+    integral = ink.Blob(900, 1320, 900, 1350, 1030)
+    limit = [ink.Blob(901, 1356, 1020, 1380, 1026), ink.Blob(902, 1400, 1008, 1430, 1036)]
+    upper = ink.Line(1, 1000, line_of(0, 1000, 20) + [integral])
+    lower = ink.Line(1, 1100, line_of(100, 1100, 50) + limit)
+    assert [(sorted(c.id for c in run), z) for run, _, z in ink.scripts_run([upper, lower], em)] == [([901, 902], upper)]
+
+
+def test_equation_number_between_two_rows_is_split_off():
+    em = 83
+    rows = line_of(0, 1000, 15, 1500)
+    number = [ink.Blob(901, 400, 1000 - 108, 440, 1000 - 48), ink.Blob(902, 450, 1000 - 108, 490, 1000 - 48)]
+    parts = ink.split(ink.Line(1, 1000, rows + number), em)
+    assert sorted(len(p.blobs) for p in parts) == [2, 15]
+    assert len(ink.split(ink.Line(1, 1000, rows + line_of(901, 1000, 2)), em)) == 1
+
+
+def test_inclusion_is_not_a_fraction():
+    em = 83
+    bar, cup, below = ink.Blob(1, 400, 1000, 455, 1006), ink.Blob(2, 400, 955, 455, 992), ink.Blob(3, 405, 1030, 445, 1070)
+    assert ink.fractions([bar, cup, below], [1010], em) == []

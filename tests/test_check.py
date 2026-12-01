@@ -123,7 +123,7 @@ def finish(book, fs, tmp_path, tamper=None):
         tamper(ast)
     out = tmp_path / "out.pdf"
     b = build.build(build.mark_chunks([(0, ast)]), tmp_path, book, out, build.DEVICES["move"], 10, "test")
-    diffs, off = check.final({0: check.expected(res.book, cropped)}, out)
+    diffs, off, _ = check.final({0: check.expected(res.book, cropped)}, out)
     return b, doubtful, diffs[0], off
 
 

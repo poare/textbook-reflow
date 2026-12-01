@@ -55,6 +55,7 @@ class _Device(PDFTextDevice):
         self.out, self.page, self.tag = [], 0, None
         self.crops = crops              # True: report an included page as one token, without its contents
         self.depth = 0
+        self.foot = False               # inside the page number added by numbers.py
 
     def set_ctm(self, ctm):
         self.ctm = ctm
@@ -64,11 +65,13 @@ class _Device(PDFTextDevice):
         name = tag.name if isinstance(tag.name, str) else tag.name.decode("latin1")
         if re.fullmatch(r"F\d+", name):
             self.tag = int(name[1:])
+        elif name == "FOOT":
+            self.foot = True
         elif re.fullmatch(r"CHUNK\d+", name):
             self.out.append(Tok("m", name, "", 0, 0, 0, 0, 0, self.page, None))
 
     def end_tag(self):
-        self.tag = None
+        self.tag, self.foot = None, False
 
     def begin_figure(self, name, bbox, matrix):
         self.depth += 1
@@ -101,7 +104,7 @@ class _Device(PDFTextDevice):
 
     def render_char(self, matrix, font, fontsize, scaling, rise, cid, ncs, graphicstate):
         adv = font.char_width(cid) * fontsize * scaling
-        if self.crops and self.depth:
+        if self.crops and self.depth or self.foot:
             return adv
         x0, y0 = apply_matrix_pt(matrix, (0, rise))
         x1, _ = apply_matrix_pt(matrix, (adv, rise))

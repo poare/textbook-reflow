@@ -41,6 +41,8 @@ TeX-made PDFs take roughly 20 s per page on an M3 Max, nearly all of it OCR; sca
 
 Each run writes `report.md` in the work folder and exits with code 1 if it lists any problem: formulas that could not be repaired, crops that clip a symbol or show a neighbor, any difference between the finished PDF and the book, text off the page, or TeX errors. For scans it lists marks that may have been attached to the wrong line, irregularly spaced lines and any ink lost or removed. Read it before trusting the result.
 
+Each page of the result shows the printed page numbers of the book it holds, such as 46–47, in the corner. They are also stored as page labels, so "go to page 46" works in readers that support labels, and as bookmarks every ten pages.
+
 ## Pipeline
 
 TeX-made PDFs:
@@ -57,6 +59,8 @@ Scans (`ink.py`):
 2. **Cut**: lines are cut at word gaps. The searchable text layer, if there is one, tells words from math and finds line-end hyphens. Nothing is printed from it.
 3. **Set**: pdfLaTeX breaks the pieces into new lines. Displays and figures wider than the screen are shrunk to fit.
 4. **Check**: every blob must be printed exactly once. Small marks that sit closer to another line's ink are listed.
+
+Page numbers (`numbers.py`) are read from the running heads of the book's text layer, where consecutive pages confirm each other. Labels stored in the PDF are used only if they agree, or if there is no text. The book's pages on each page of the result come from the final check's alignment, or for scans from the lines' own pages.
 
 ## Limitations
 

@@ -21,6 +21,7 @@ class Result:
     book: list                                      # canonical book stream
     bad: set = field(default_factory=set)           # formulas that do not compile
     diffs: list = field(default_factory=list)       # (page, book text, OCR text) outside formulas
+    pairs: list = field(default_factory=list)       # (book page, output page) of every aligned token
     matched: float = 0.0                            # fraction of the book's tokens that align
 
 
@@ -166,6 +167,7 @@ def compare(book, ocr, body=10.0, matrices=()):
             del spans[n]                        # nothing in the book corresponds to it
     res = Result(flags, spans, book)
     res.diffs = _merge(diffs, book)
+    res.pairs = [(book[i][1].page, ocr[a][1].page) for a, i in match.items()]
     res.matched = equal / max(1, len(book))
     return res
 
@@ -247,7 +249,8 @@ def expected(book, cropped):
 
 
 def final(expected_chunks, pdf, body=10.0):
-    """Compare the finished PDF with the book. Returns (differences per chunk, glyphs off the page)."""
+    """Compare the finished PDF with the book. Returns (differences per chunk, glyphs off the page,
+    {output page: first and last page of the book on it})."""
     from pdfminer.pdfpage import PDFPage
     toks = glyphs.read(pdf, crops=True)
     with open(pdf, "rb") as f:
@@ -261,11 +264,14 @@ def final(expected_chunks, pdf, body=10.0):
         elif current is not None:
             parts.setdefault(current, []).append(t)
     plain = lambda s: [(t.rstrip("^_"), k._replace(tag=None)) for t, k in s]       # levels were checked before
-    out = {}
+    out, pages = {}, {}
     for n, exp in expected_chunks.items():
         res = compare(plain(exp), plain(glyphs.canon(parts.get(n, []), body)))
         out[n] = res.diffs
-    return out, off
+        for b, o in res.pairs:
+            a, z = pages.get(o, (b, b))
+            pages[o] = min(a, b), max(z, b)
+    return out, off, pages
 
 
 def run(pdf, pages, ast, work, name="check"):

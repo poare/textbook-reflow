@@ -1,10 +1,14 @@
 \documentclass[10pt]{article}
 \usepackage{graphicx}
-\usepackage[paperwidth=@WIDTH@in,paperheight=@HEIGHT@in,margin=@MARGIN@in]{geometry}
-\usepackage[hidelinks]{hyperref}
+\usepackage[paperwidth=@WIDTH@in,paperheight=@HEIGHT@in,@GEOMETRY@]{geometry}
+\usepackage[hidelinks,pdfpagelabels=false]{hyperref}
 \hypersetup{pdftitle={@TITLE@}}
-\pagestyle{empty}\pdfcompresslevel=9\pdfminorversion=5\pdfobjcompresslevel=2
+\pagestyle{plain}\pdfcompresslevel=9\pdfminorversion=5\pdfobjcompresslevel=2
 \setlength{\unitlength}{1bp}
+@PREAMBLE@% the book's pages on each page of the output, for the second run
+\newcommand\p[1]{\mark{#1}}
+\AddToHook{shipout/before}{\immediate\write-1{PAGES \the\value{page} \firstmark\space\botmark\space}}
+@TABLES@
 % piece of a line: #1 page of #2, #3 viewport, #4 height above the baseline
 \newcommand\w[4]{\leavevmode\raise#4\hbox{\includegraphics[page=#1,viewport=#3,clip,scale=@SCALE@]{#2}}}
 \newcommand\wide[4]{\par\noindent\resizebox{\linewidth}{!}{\includegraphics[page=#1,viewport=#3,clip]{#2}}\par\noindent}

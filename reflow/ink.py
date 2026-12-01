@@ -18,10 +18,13 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from . import numbers
+
 DATA = Path(__file__).with_name("data")
 DPI = 600
 PT = DPI / 72
 LABEL = re.compile(r"^[(\[]?([a-z]|\d{1,2}|[Il])[)\].]")
+NUMBER = re.compile(r"^\(?\d{1,3}(\.\d{1,3})*\.?\)?$")
 HYPHENS = "-­‐¬"
 
 
@@ -56,6 +59,7 @@ class Line:
     left: int = 0
     right: int = 0
     column: int = 0
+    tag: bool = False               # the number of a display
 
     def box(self):
         return (min(b.x0 for b in self.blobs), min(b.y0 for b in self.blobs),
@@ -87,6 +91,8 @@ class Page:
     angle: float = 0.0
     moved: int = 0
     misfits: list = field(default_factory=list)
+    specks: list = field(default_factory=list)
+    halves: list = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- reading a page
@@ -196,7 +202,7 @@ def find_baselines(blobs, em, height):
     strong = [y for y in cand if s[y] > 0.5 * np.percentile(s[cand], 85)]
     gaps = [b - a for a, b in zip(strong, strong[1:]) if 0.95 * em < b - a < 1.45 * em]
     pitches = [v for v, _ in Counter(round(d / 3) * 3 for d in gaps).most_common(2)]
-    bonus = 0.8 * np.median(s[strong])
+    usual = np.median(s[strong])
     best, back = [0.0] * len(cand), [-1] * len(cand)
     for k, y in enumerate(cand):
         best[k] = s[y]
@@ -206,7 +212,7 @@ def find_baselines(blobs, em, height):
                 continue
             if d > 8 * em and best[k] > s[y]:
                 break
-            v = best[q] + s[y] + (bonus if any(abs(d - p) <= 4 for p in pitches) else 0)
+            v = best[q] + s[y] + (0.8 * min(s[y], usual) if any(abs(d - p) <= 4 for p in pitches) else 0)
             if v > best[k]:
                 best[k], back[k] = v, q
     out, k = [], int(np.argmax(best))
@@ -226,10 +232,37 @@ def off_line(c, base, blobs, em):
     for d in blobs:
         if d is not c and d.h > 1.15 * em and d.y0 - 0.2 * em < (c.y0 + c.y1) / 2 < d.y1 + 0.2 * em:
             return False
-        if d.w > 0.8 * em and d.h < 0.12 * em and d.x0 - 0.2 * em < (c.x0 + c.x1) / 2 < d.x1 + 0.2 * em \
+        if d is not c and d.w > 0.25 * em and d.h < 0.12 * em and d.x0 - 0.2 * em < (c.x0 + c.x1) / 2 < d.x1 + 0.2 * em \
                 and max(d.y0 - c.y1, c.y0 - d.y1) < 0.6 * em:
             return False
     return True
+
+
+def fractions(blobs, bases, em):
+    """[(bar, baseline, parts)]: bars at the axis of a line with ink resting on them and hanging from them."""
+    out = []
+    flat = [c for c in blobs if c.h < 0.12 * em and c.w > 0.2 * em]
+    equals = [(a.y0 + b.y1) / 2 for a in flat for b in flat if a.y0 < b.y0 and twins(a, b, em)]
+    for c in flat:
+        mid = (c.y0 + c.y1) / 2
+        axis = min(bases, key=lambda b: abs(b - 0.25 * em - mid))
+        if abs(axis - 0.25 * em - mid) > 0.16 * em and (abs(axis - 0.25 * em - mid) > 0.6 * em
+                                                        or not any(abs(y - mid) < 0.06 * em for y in equals)):
+            continue
+        near = [d for d in blobs if d is not c and 0.2 * em < d.h < 1.6 * em
+                and c.x0 - 0.1 * em < (d.x0 + d.x1) / 2 < c.x1 + 0.1 * em]
+        above = [d for d in near if -0.05 * em < c.y0 - d.y1 < 0.5 * em]
+        below = [d for d in near if -0.05 * em < d.y0 - c.y1 < 0.5 * em]
+        if any(twins(c, d, em) for d in flat if d is not c) or any(
+                abs(d.x0 - c.x0) < 0.1 * em and abs(d.x1 - c.x1) < 0.1 * em and d.h < 0.6 * em and gap(c, d) < 0.15 * em
+                for d in above):
+            continue                            # an equals sign, or the bar of an inclusion or inequality
+        if above and below and max(d.x1 for d in above + below) - min(d.x0 for d in above + below) < c.w + 0.5 * em:
+            parts = above + below
+            parts += [d for d in blobs if d is not c and d not in parts and d.h < 0.5 * em
+                      and c.x0 - 0.1 * em < (d.x0 + d.x1) / 2 < c.x1 + 0.1 * em and any(gap(d, p) < 0.12 * em for p in parts)]
+            out.append((c, axis, parts))
+    return out
 
 
 def assign(blobs, bases, em, merge=True):
@@ -243,10 +276,24 @@ def assign(blobs, bases, em, merge=True):
             lines[bases[k]].append(c)
         else:
             stray.append(c)
+    # numerator, bar and denominator stay together
+    owner = {c.id: b for b in bases for c in lines[b]}
+    bars = fractions(blobs, bases, em)
+    for bar, b, parts in bars:
+        for c in [bar] + parts:
+            if owner.get(c.id, b) != b:
+                lines[owner[c.id]].remove(c)
+            elif c.id not in owner:
+                stray.remove(c)
+            else:
+                continue
+            lines[b].append(c)
+            owner[c.id] = b
+    bars = {bar.id for bar, *_ in bars}
     # an overline belongs to whatever is right below it
     flat = [c for c in blobs if c.w > 0.35 * em and c.h < 0.12 * em]
     for b in bases:
-        for c in [c for c in lines[b] if c in flat and (c.y1 < b - 0.2 * em or c.y0 > b + 0.1 * em)]:
+        for c in [c for c in lines[b] if c in flat and c.id not in bars and (c.y1 < b - 0.2 * em or c.y0 > b + 0.1 * em)]:
             if any(d is not c and abs(d.x0 - c.x0) < 0.08 * em and abs(d.x1 - c.x1) < 0.08 * em
                    and abs(d.y0 - c.y0) < 0.35 * em for d in flat):
                 continue                        # half of an equals sign
@@ -305,7 +352,10 @@ def suspects(lines, em):
         d = np.hypot(dx, dy)
         d[i] = 1e9
         own, other = d[owner == n].min(initial=1e9), d[owner != n].min(initial=1e9)
-        if other < 0.12 * em and own > 2.2 * other + 0.06 * em:
+        # part of a script such as "n = 1" stays with the rest of it
+        mates = any(d.h < 0.6 * em and d is not c and abs((d.y0 + d.y1) / 2 - mid) < 0.15 * em and d.w > 0.2 * em
+                    and gap(c, d) < 0.28 * em for d in lines[n].blobs)
+        if other < 0.12 * em and own > 2.2 * other + 0.06 * em and not (mates and c.h > 0.25 * em):
             out.append((c, lines[n], lines[int(owner[int(d.argmin())])]))
     return out
 
@@ -336,7 +386,8 @@ def column_lines(blobs, words, number, em, vocab, height):
     # a short line has too few letters to show up as a baseline: full-size letters that fit no baseline reveal it
     for _ in range(40):
         groups, stray = assign(blobs, bases, em, merge=False)
-        off = sorted(c.y1 for b, cs in groups.items() for c in cs if off_line(c, b, cs, em))
+        letter = lambda c: 0.55 * em < c.h < 0.8 * em and 0.12 * em < c.w < 0.95 * em and c.h / c.w < 4
+        off = sorted([c.y1 for b, cs in groups.items() for c in cs if off_line(c, b, cs, em)] + [c.y1 for c in stray if letter(c)])
         runs = []
         for y in off:
             if runs and y - runs[-1][-1] < 0.1 * em:
@@ -348,6 +399,14 @@ def column_lines(blobs, words, number, em, vocab, height):
         if new is None:
             break
         bases = sorted(bases + [new])
+    # on a short line a script can pose as the baseline: the capitals correct it
+    for n, b in enumerate(bases):
+        feet = [c.y1 for c in groups.get(b, []) if 0.6 * em < c.h < 0.78 * em and 0.3 * em < c.w < em]
+        near = [c for c in groups.get(b, []) if 0.36 * em < c.h < 0.78 * em and abs(c.y1 - b) < 0.1 * em]
+        if feet and len(near) <= 2 and len(groups[b]) < 12 and 0.15 * em < abs(np.median(feet) - b) < 0.5 * em \
+                and np.ptp(feet) < 0.3 * em:
+            bases[n] = int(np.median(feet))
+    bases = sorted(set(bases))
     groups, stray = assign(blobs, bases, em)
     lines = []
     for b, cs in groups.items():
@@ -359,13 +418,16 @@ def column_lines(blobs, words, number, em, vocab, height):
     while merged:
         merged = False
         for a in lines:
-            if any(len(w[4]) > 2 and w[4].lower().strip(".,;:()") in vocab for w in a.words):
+            if max(c.h for c in a.blobs) > 0.45 * em and any(
+                    len(w[4]) > 2 and w[4].lower().strip(".,;:()") in vocab for w in a.words):
                 continue
             small = np.median([c.h for c in a.blobs]) < 0.5 * em
             _, ay0, _, ay1 = a.box()
             for z in lines:
                 if z is not a and len(a.blobs) <= len(z.blobs) and any(
-                        (c.h > 1.25 * em and c.y0 - 0.15 * em < (ay0 + ay1) / 2 < c.y1 + 0.15 * em)
+                        (small and c.h > 1.25 * em and c.y0 - 0.5 * em < (ay0 + ay1) / 2 < c.y1 + 0.5 * em
+                         and any(gap(c, d) < 0.5 * em for d in a.blobs))
+                        or (c.h > 1.25 * em and c.y0 - 0.15 * em < (ay0 + ay1) / 2 < c.y1 + 0.15 * em)
                         or (small and c.h > 0.9 * em and c.w > 0.6 * em and abs(a.base - z.base) < 1.5 * em
                             and c.y0 - 0.7 * em < (ay0 + ay1) / 2 < c.y1 + 0.7 * em
                             and any(min(d.x1, c.x1 + 0.3 * em) > max(d.x0, c.x0 - 0.3 * em) for d in a.blobs)) for c in z.blobs):
@@ -397,7 +459,70 @@ def column_lines(blobs, words, number, em, vocab, height):
                     break
             if merged:
                 break
-    return lines, stray
+    # a row of nothing but scripts is not a line
+    for a in [l for l in lines if max(c.h for c in l.blobs) < 0.48 * em]:
+        others = [(min(gap(c, d) for c in a.blobs for d in z.blobs), z.base, z) for z in lines if z is not a]
+        if others and min(others)[0] < 0.4 * em:
+            z = min(others)[2]
+            z.blobs += a.blobs
+            z.words += [w for w in a.words if w not in z.words]
+            lines.remove(a)
+    return [part for l in lines for part in split(l, em)], stray
+
+
+def split(line, em):
+    """A line with a wide gap and different baselines on either side of it is two lines."""
+    segs = segments(line, em, 2.0)
+    feet = lambda cs: [c.y1 for c in cs if 0.36 * em < c.h < 0.78 * em and 0.12 * em < c.w < 1.2 * em]
+    for a, b in zip(segs, segs[1:]):
+        sides = [[c for c in line.blobs if c.x1 <= a[1]], [c for c in line.blobs if c.x0 >= b[0]]]
+        if not all(feet(s) for s in sides):
+            continue
+        small, big = sorted(sides, key=len)
+        near = min(abs(f - np.median(feet(small))) for f in feet(big)) if len(big) < 12 else 0
+        y = [float(np.median(feet(s))) for s in (small, big)]
+        if any(c.h > 1.15 * em for c in small) or max(abs(f - y[0]) for f in feet(small)) > 0.12 * em:
+            continue                            # more than a word or a number
+        if abs(y[0] - y[1]) > 0.22 * em and abs(y[0] - line.base) > 0.22 * em or len(big) < 12 and near > 0.28 * em:
+            out = []
+            for s, base in ((small, int(y[0])), (big, line.base if len(feet(big)) > 3 else int(y[1]))):
+                x0, x1 = min(c.x0 for c in s), max(c.x1 for c in s)
+                out.append(Line(line.page, base, s, [w for w in line.words if x0 < (w[0] + w[2]) / 2 < x1]))
+            return out
+    return [line]
+
+
+def scripts_run(lines, em):
+    """(marks, line, other line): groups of scripts that sit closer to another line's ink than to their own line's."""
+    order = sorted((l for l in lines if l.kind != "figure"), key=lambda l: l.base)
+    for n, l in enumerate(order):
+        for low in (True, False):
+            near = [z for z in (order[n + 1:n + 2] if low else order[max(0, n - 1):n]) if z.column == l.column]
+            if not near or abs(near[0].base - l.base) > 2.2 * em:
+                continue
+            z, left = near[0], [c for c in l.blobs if c.h < 0.6 * em and (
+                (c.y0 + c.y1) / 2 > l.base + 0.1 * em if low else (c.y0 + c.y1) / 2 < l.base - 0.66 * em)]
+            tall = [d for d in z.blobs if d.h > 1.1 * em and d.w < 0.8 * em]
+            while left:
+                run, grew = [left.pop()], True
+                while grew:
+                    more = [c for c in left if any(gap(c, d) < 0.28 * em and min(c.y1, d.y1) - max(c.y0, d.y0) > -0.2 * em for d in run)]
+                    grew = bool(more)
+                    run += more
+                    left = [c for c in left if c not in more]
+                rest = [d for d in l.blobs if d not in run]
+                if not rest:
+                    continue
+                # limits: just right of the foot or the head of an integral sign
+                first = min(run, key=lambda c: c.x0)
+                own = min(gap(c, d) for c in run for d in rest)
+                if (len(run) > 1 or first.h > 0.25 * em) and any(gap(first, d) <= own and -0.3 * em < first.x0 - d.x1 < 0.3 * em
+                       and abs((first.y0 + first.y1) / 2 - (d.y0 if low else d.y1)) < 0.4 * em for d in tall):
+                    yield run, l, z
+                    continue
+                other = min(gap(c, d) for c in run for d in z.blobs)
+                if len(run) > 1 and other < 0.15 * em and own > max(0.14 * em, 1.5 * other + 0.04 * em) or other < 0.3 * em and own > 3 * other + 0.1 * em:
+                    yield run, l, z
 
 
 def read_page(job):
@@ -440,13 +565,26 @@ def read_page(job):
     # whatever is left over goes with the nearest line, so that no ink is lost
     for c in stray:
         if lines:
-            near = min(lines, key=lambda l: min(gap(c, d) for d in l.blobs))
+            dist = {id(l): min(gap(c, d) for d in l.blobs) for l in lines}
+            near = min(lines, key=lambda l: dist[id(l)])
+            if max(c.h, c.w) < 0.35 * em and dist[id(near)] > 1.2 * em:
+                page.specks.append((c.x0, c.y0))    # dirt, far from any text
+                continue
             near.blobs.append(c)
-            page.stray += 1
+            page.stray += dist[id(near)] > 0.5 * em
         else:
             lines.append(Line(number, c.y1, [c], [], "figure"))
     lines.sort(key=lambda l: (l.column, l.box()[1] if l.kind == "figure" else l.base - 0.7 * em))
     seen = set()
+    for _ in range(50):
+        found = next((r for r in scripts_run(lines, em) if tuple(sorted(c.id for c in r[0])) not in seen), None)
+        if not found:
+            break
+        run, mine, other = found
+        seen.add(tuple(sorted(c.id for c in run)))
+        mine.blobs = [c for c in mine.blobs if c not in run]
+        other.blobs += run
+        page.moved += len(run)
     # a mark hugging another line's ink belongs there (hats on capitals, scripts between close lines)
     for _ in range(200):
         found = [(c, a, z) for c, a, z in suspects(lines, em) if z.kind != "figure" and len(a.blobs) > 1]
@@ -475,7 +613,13 @@ def read_page(job):
             if votes[foot] > 0.4 * sum(w for _, w in feet):
                 l.base = int(np.median(near))
     page.suspects = [(c.x0, c.y0) for c, _, _ in suspects(lines, em)]
-    page.misfits = [(l, c.y0) for l in lines if l.kind != "figure" for c in l.blobs if off_line(c, l.base, l.blobs, em)]
+    standing = lambda l: [d for d in l.blobs if abs(d.y1 - l.base) < 0.1 * em and d.h > 0.36 * em]
+    page.misfits = [(l, c.y0) for l in lines if l.kind != "figure" for c in l.blobs if off_line(c, l.base, l.blobs, em)
+                    and not any(gap(c, d) < 0.25 * em and d.y0 < c.y1 and c.y0 < d.y1 for d in standing(l))]    # scripts
+    text = [c for l in lines if l.kind != "figure" for c in l.blobs]
+    home = {c.id: l for l in lines for c in l.blobs}
+    page.halves = [(home[bar.id], bar.y0) for bar, _, parts in fractions(text, sorted({l.base for l in lines}), em) for c in parts
+                   if home[c.id] is not home[bar.id]]
     for l in lines:
         x0, y0, x1, y1 = l.box()
         mask = np.isin(lab[y0:y1, x0:x1], [c.id for c in l.blobs])
@@ -573,6 +717,12 @@ def group(pages, em, vocab):
                     l.kind = "text"             # the last short line of an indented item
             elif prev and prev.kind == "display" and l.indent > 1.5 and vgap < 1.9 and nword <= 1:
                 l.kind = "display"
+            if l.x1 - left < 3 * em and l.indent < 0.6 and prev and prev.indent > 2 and vgap < 1.05 \
+                    and len(l.segments) == 1 and (prev.kind == "display" or NUMBER.match(t0) or not t0):
+                prev.kind = "display"
+                l.kind, l.tag = "display", True     # the number of the display it stands beside
+            elif prev and prev.tag and l.indent > 1.5 and vgap < 1.05:
+                l.kind = "display"
             if l.column and l.kind == "display":
                 l.kind = "text"
             new = True
@@ -650,12 +800,12 @@ class Writer:
             self.use(l, l.blobs)
         name, w, h = self.pictures[id(lines[0])]
         k = 72 / DPI * self.scale
-        return r"%s\D{%.2f}{%.2f}{%s}" % (self.mark(lines[0]), w * k, h * k, name)
+        return r"%s\p{%d}\D{%.2f}{%.2f}{%s}" % (self.mark(lines[0]), lines[0].page, w * k, h * k, name)
 
     def paragraph(self, lines):
         parts = []
         for n, l in enumerate(lines):
-            parts.append(self.mark(l))
+            parts.append(self.mark(l) + r"\p{%d}" % l.page)
             known = bool(l.words)
             for i, seg in enumerate(l.segments):
                 box, glue = None, ""
@@ -769,6 +919,9 @@ def convert(pdf, pages, work, outs, size, log=print):
     for g in groups:
         if g[0].kind in ("display", "figure"):
             boxes = [l.box() for l in g]
+            edge = min([b[0] for l, b in zip(g, boxes) if not l.tag], default=0)
+            boxes = [(edge - int(em) - (b[2] - b[0]), b[1], edge - int(em), b[3]) if l.tag and edge - b[2] > em else b
+                     for l, b in zip(g, boxes)]     # a number is set close to its display
             x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
             x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
             page = np.zeros((y1 - y0, x1 - x0), bool)
@@ -778,7 +931,7 @@ def convert(pdf, pages, work, outs, size, log=print):
             Image.fromarray(~page).convert("1").save(work / (name + ".tif"), compression="group4", dpi=(DPI, DPI))
             (work / (name + ".pdf")).write_bytes(img2pdf.convert([str(work / (name + ".tif"))], layout_fun=layout))
             pictures[id(g[0])] = (name + ".pdf", x1 - x0, y1 - y0)
-    marks = outline(pdf)
+    marks, names = outline(pdf), numbers.labels(pdf, pages)
     total, furniture = sum(p.total for p in done), sum(p.furniture for p in done)
     report = {"pages": len(done), "type_size": round(pt, 2), "blobs": total, "furniture": furniture,
               "figures": sum(l.kind == "figure" for g in groups for l in g),
@@ -787,6 +940,7 @@ def convert(pdf, pages, work, outs, size, log=print):
               "edge_letters": [(p.number, p.edge_letters) for p in done if p.edge_letters],
               "skewed": sum(abs(p.angle) > 0.04 for p in done), "moved": sum(p.moved for p in done),
               "suspects": [(p.number, x, y) for p in done for x, y in p.suspects], "built": [],
+              "specks": sum(len(p.specks) for p in done), "halves": sorted({(p.number, y) for p in done for l, y in p.halves if l.kind == "text"}),
               "misfits": [(p.number, y) for p in done for l, y in p.misfits if l.kind == "text"]}
     for out, (w, h, margin) in outs:
         def pagemark(n, seen=set(p.number for p in done)):
@@ -794,17 +948,20 @@ def convert(pdf, pages, work, outs, size, log=print):
         writer = Writer(em, scale, (w - 2 * margin) * 72, vocab, pagemark, pictures)
         body = [writer.picture(g) if g[0].kind in ("display", "figure") else writer.paragraph(g) for g in groups]
         head = (DATA / "ink.tex").read_text()
-        for a, b in (("WIDTH", w), ("HEIGHT", h), ("MARGIN", margin), ("SCALE", f"{scale:.4f}"),
+        for a, b in (("WIDTH", w), ("HEIGHT", h), ("GEOMETRY", numbers.geometry(margin)), ("PREAMBLE", numbers.PREAMBLE), ("SCALE", f"{scale:.4f}"),
                      ("LEAD", f"{1.24 * size:.2f}"), ("SIZE", size), ("TITLE", re.sub(r"[^\w\s.,()-]", " ", Path(pdf).stem))):
             head = head.replace(f"@{a}@", str(b))
         tex = work / (re.sub(r"\W", "_", Path(out).parent.name + "_" + Path(out).stem) + ".tex")
-        tex.write_text(head + "\n\n".join(body) + "\n\\end{document}\n")
+        source = head + "\n\n".join(body) + "\n\\end{document}\n"
         made = tex.with_suffix(".pdf")
         made.unlink(missing_ok=True)
-        for _ in range(2):
+        lg = ""
+        for _ in range(3):                      # the page numbers come from the log of the first run
+            ranges = {int(n): (int(a), int(b)) for n, a, b in re.findall(r"^PAGES (\d+) (\d+) (\d+)", lg, re.M)}
+            tex.write_text(source.replace("@TABLES@", numbers.tables(ranges, names) if ranges else ""))
             subprocess.run(["pdflatex", "-interaction=nonstopmode", tex.name], cwd=work,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        lg = tex.with_suffix(".log").read_text(errors="replace")
+            lg = tex.with_suffix(".log").read_text(errors="replace")
         if not made.exists():
             raise RuntimeError(f"pdflatex produced no PDF; see {tex.with_suffix('.log')}")
         shutil.move(made, out)
@@ -812,7 +969,7 @@ def convert(pdf, pages, work, outs, size, log=print):
         report["built"].append({"file": Path(out).parent.name, "errors": re.findall(r"^! (.*)", lg, re.M),
                                 "shrunk": lg.count("SHRUNK"), "hyphens": writer.hyphens,
                                 "overfull": [x for x in over if x > margin * 72.27 - 2],
-                                "lost": total - furniture - sum(p.edge for p in done) - len(writer.placed),
+                                "lost": total - furniture - report["specks"] - sum(p.edge for p in done) - len(writer.placed),
                                 "rendered": ink_balance(out, groups, sources, work, scale),
                                 "repeated": sum(v > 1 for v in writer.placed.values())})
         log(f"wrote {out}")
@@ -830,7 +987,9 @@ def ink_balance(out, groups, sources, work, scale):
     for p in range(1, n + 1):
         raw = subprocess.run(["pdftoppm", "-r", str(dpi), "-gray", "-f", str(p), "-l", str(p), str(out)],
                              capture_output=True, check=True).stdout
-        got += (255 - np.array(Image.open(BytesIO(raw)).convert("L"), float)).sum() / 255
+        picture = np.array(Image.open(BytesIO(raw)).convert("L"), float)
+        picture = picture[:-int(0.125 * dpi)]       # without the page number
+        got += (255 - picture).sum() / 255
     return got * (DPI / dpi) ** 2 / (want * scale ** 2)
 
 
@@ -838,6 +997,7 @@ def problems(report):
     out = {"irregularly spaced lines to inspect": len(report["odd_lines"]),
            "marks that may belong to another line": len(report["suspects"]),
            "letters off their line": len(report["misfits"]),
+           "fractions split between lines": len(report["halves"]),
            "pages with stray marks": len(report["stray"]),
            "letter-sized marks removed at the page edge": sum(n for _, n in report["edge_letters"])}
     for b in report["built"]:
@@ -853,7 +1013,8 @@ def write_report(report, path, pdf):
     bad = problems(report)
     lines = [f"# reflow --ink report: {Path(pdf).name}", "",
              f"- {report['pages']} pages, type size {report['type_size']} pt, {report['displays']} displays, {report['figures']} figures",
-             f"- ink blobs: {report['blobs']}, of which headers and page numbers: {report['furniture']}, marks at the page edge: {report['edge']}",
+             f"- ink blobs: {report['blobs']}, of which headers and page numbers: {report['furniture']}, marks at the page edge: {report['edge']}, "
+             f"specks far from any text: {report['specks']}",
              f"- pages straightened: {report['skewed']}; marks moved to a nearer line: {report['moved']}"]
     for b in report["built"]:
         lines.append(f"- {b['file']}: {b['shrunk']} displays or figures shrunk, {b['hyphens']} line-end hyphens dropped, "
@@ -864,6 +1025,8 @@ def write_report(report, path, pdf):
         lines += ["", "## Irregularly spaced lines", ""] + where(report["odd_lines"])
     if report["misfits"]:
         lines += ["", "## Letters off their line", ""] + where([(p, y, None) for p, y in report["misfits"]])
+    if report["halves"]:
+        lines += ["", "## Fractions split between lines", ""] + where([(p, y, None) for p, y in report["halves"]])
     if report["suspects"]:
         lines += ["", "## Marks that may belong to another line", ""] + where([(p, y, None) for p, x, y in report["suspects"]])
     if report["edge_letters"]:

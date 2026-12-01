@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import build, check, glyphs, ink, ocr
+from . import build, check, glyphs, ink, numbers, ocr
 from .repair import Cropper
 
 
@@ -217,7 +217,10 @@ def main(argv=None):
         b = build.build(whole, work, pdf, out, dims, args.size, pdf.stem)
         b["off_page"] = []
         if streams:
-            diffs, b["off_page"] = check.final(streams, out, args.size)
+            _, _, ranges = check.final(streams, out, args.size)
+            # the page numbers do not change the layout, but check what is really delivered
+            b = build.build(whole, work, pdf, out, dims, args.size, pdf.stem, numbers.tables(ranges, numbers.labels(pdf, pages)))
+            diffs, b["off_page"], _ = check.final(streams, out, args.size)
             for n, d in diffs.items():
                 reports[n]["final"][name] = d
         built.append((name, b))
