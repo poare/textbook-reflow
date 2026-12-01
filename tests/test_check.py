@@ -53,7 +53,7 @@ def run(book, fs, tmp_path):
 
 def test_correct_transcription_is_not_flagged(book, tmp_path):
     _, res = run(book, FORMULAS, tmp_path)
-    assert res.flags == {} and res.missing == [] and res.extra == []
+    assert res.flags == {} and res.diffs == []
 
 
 @pytest.mark.parametrize("n, old, new", [
@@ -98,20 +98,68 @@ def test_formula_that_breaks_tex_is_isolated(book, tmp_path, broken):
 def test_lost_text_is_reported(book, tmp_path):
     md = markdown(FORMULAS).replace(PROSE + " number c ", "", 1)
     res = check.run(book, [1, 2], ocr.to_ast(md), tmp_path)
-    assert res.missing
+    assert res.diffs
 
 
-def test_crops_build(book, tmp_path):
+def test_lost_short_word_is_reported(book, tmp_path):
+    md = markdown(FORMULAS).replace("so that the two", "that the two", 1)
+    res = check.run(book, [1, 2], ocr.to_ast(md), tmp_path)
+    assert len(res.diffs) == 1
+
+
+def finish(book, fs, tmp_path, tamper=None):
+    """Check, repair, build and compare the finished PDF with the book, as cli.process and cli.main do."""
+    ast, res = run(book, fs, tmp_path)
+    nodes = ocr.formulas(ast)
+    cropper = Cropper(book, tmp_path, res.body, raw=res.raw)
+    cropped, doubtful = [], []
+    for n in res.flags:
+        node, idx = nodes[n - 1], list(range(res.spans[n][0], res.spans[n][-1] + 1))
+        node["c"][1] = cropper.crop(node["c"][1], node["c"][0]["t"] == "DisplayMath", [res.book[i][1] for i in idx])
+        assert "includegraphics" in node["c"][1]
+        doubtful += cropper.problems
+        cropped.append((idx, []))
+    if tamper:
+        tamper(ast)
+    out = tmp_path / "out.pdf"
+    b = build.build(build.mark_chunks([(0, ast)]), tmp_path, book, out, build.DEVICES["move"], 10, "test")
+    diffs, off = check.final({0: check.expected(res.book, cropped)}, out)
+    return b, doubtful, diffs[0], off
+
+
+def test_finished_pdf_matches_book(book, tmp_path):
     fs = list(FORMULAS)
     fs[0] = (True, "wrong")
     fs[2] = (False, "x")
-    ast, res = run(book, fs, tmp_path)
-    nodes = ocr.formulas(ast)
-    cropper = Cropper(book, tmp_path, res.body)
-    for n in res.flags:
-        node = nodes[n - 1]
-        toks = [res.book[i][1] for i in res.spans[n]]
-        node["c"][1] = cropper.crop(node["c"][1], node["c"][0]["t"] == "DisplayMath", toks)
-        assert "includegraphics" in node["c"][1]
-    out = build.build(ast, tmp_path, book, tmp_path / "out.pdf", build.DEVICES["move"], 10, "test")
-    assert out["errors"] == 0 and (tmp_path / "out.pdf").exists()
+    fs[7] = (True, r"\frac{1}{")
+    b, doubtful, diffs, off = finish(book, fs, tmp_path)
+    assert b["errors"] == [] and doubtful == [] and diffs == [] and off == []
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda ast: ast["blocks"].pop(3),
+    lambda ast: ocr.formulas(ast)[3]["c"].__setitem__(1, "x"),
+    lambda ast: ocr.formulas(ast)[0]["c"].__setitem__(1, "x"),          # a crop lost
+])
+def test_change_after_the_check_is_reported(book, tmp_path, tamper):
+    fs = list(FORMULAS)
+    fs[0] = (True, "wrong")
+    assert finish(book, fs, tmp_path, tamper)[2]
+
+
+def test_bad_crop_is_reported(book, tmp_path):
+    _, res = run(book, FORMULAS, tmp_path)
+    cropper = Cropper(book, tmp_path, res.body, raw=res.raw)
+    toks = [res.book[i][1] for i in res.spans[2]]
+    cropper.crop("", True, toks)
+    assert cropper.problems == []
+    page, (x0, y0, x1, y1) = toks[0].page, cropper._box(toks, False)
+    assert cropper._verify(page, (x0 + 15, y0, x1, y1), toks)           # clips a glyph
+    assert cropper._verify(page, (x0, y0, x1, y1 + 30), toks)           # takes in the line above
+
+
+def test_unreadable_book_is_refused(tmp_path):
+    (tmp_path / "t.tex").write_text(r"\documentclass{article}\usepackage{mathptmx}\begin{document}Times only.\end{document}")
+    subprocess.run(["pdflatex", "-interaction=nonstopmode", "t.tex"], cwd=tmp_path, stdout=subprocess.DEVNULL, check=True)
+    from reflow import glyphs
+    assert glyphs.tex_fraction(glyphs.read(tmp_path / "t.pdf")) == 0

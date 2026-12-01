@@ -50,9 +50,11 @@ class _Resources(PDFResourceManager):
 
 
 class _Device(PDFTextDevice):
-    def __init__(self, resources):
+    def __init__(self, resources, crops=False):
         super().__init__(resources)
         self.out, self.page, self.tag = [], 0, None
+        self.crops = crops              # True: report an included page as one token, without its contents
+        self.depth = 0
 
     def set_ctm(self, ctm):
         self.ctm = ctm
@@ -62,15 +64,22 @@ class _Device(PDFTextDevice):
         name = tag.name if isinstance(tag.name, str) else tag.name.decode("latin1")
         if re.fullmatch(r"F\d+", name):
             self.tag = int(name[1:])
+        elif re.fullmatch(r"CHUNK\d+", name):
+            self.out.append(Tok("m", name, "", 0, 0, 0, 0, 0, self.page, None))
 
     def end_tag(self):
         self.tag = None
 
-    def begin_figure(self, *a):
-        pass
+    def begin_figure(self, name, bbox, matrix):
+        self.depth += 1
 
-    def end_figure(self, *a):
-        pass
+    def end_figure(self, name):
+        self.depth -= 1
+
+    def begin_crop(self, bbox):
+        """An included page of the book: one token at the place it lands."""
+        x, y = apply_matrix_pt(self.ctm, (0, 0))
+        self.out.append(Tok("c", "CROP", "", 0, x, y, x, y, self.page, self.tag))
 
     # dvips + Distiller draws rules as 1x1 images; pdfTeX draws them as filled paths
     def render_image(self, name, stream):
@@ -82,6 +91,8 @@ class _Device(PDFTextDevice):
             self._rule(pts)
 
     def _rule(self, pts):
+        if self.crops and self.depth > 1:
+            return
         pts = [apply_matrix_pt(self.ctm, p) for p in pts]
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         if max(ys) - min(ys) > 3:       # a figure, not a fraction bar or overline
@@ -90,6 +101,8 @@ class _Device(PDFTextDevice):
 
     def render_char(self, matrix, font, fontsize, scaling, rise, cid, ncs, graphicstate):
         adv = font.char_width(cid) * fontsize * scaling
+        if self.crops and self.depth:
+            return adv
         x0, y0 = apply_matrix_pt(matrix, (0, rise))
         x1, _ = apply_matrix_pt(matrix, (adv, rise))
         name = getattr(font, "gnames", {}).get(cid)
@@ -101,11 +114,21 @@ class _Device(PDFTextDevice):
         return adv
 
 
-def read(path, pages=None):
+class _Interpreter(PDFPageInterpreter):
+    def do_Do(self, xobjid):
+        if self.device.crops:
+            xobj = resolve1(self.xobjmap.get(getattr(xobjid, "name", xobjid)))
+            if xobj is not None and getattr(xobj.get("Subtype"), "name", "") == "Form":
+                self.device.begin_crop(None)
+                return
+        super().do_Do(xobjid)
+
+
+def read(path, pages=None, crops=False):
     """Raw tokens of the given 1-based pages (all pages if None)."""
     resources = _Resources()
-    device = _Device(resources)
-    interpreter = PDFPageInterpreter(resources, device)
+    device = _Device(resources, crops)
+    interpreter = _Interpreter(resources, device)
     with open(path, "rb") as f:
         for i, page in enumerate(PDFPage.get_pages(f), 1):
             if pages is None or i in pages:
@@ -164,8 +187,9 @@ _ALIAS = {"tildewide": "tilde", "tildewider": "tilde", "tildewidest": "tilde",
           "hatwide": "circumflex", "hatwider": "circumflex", "hatwidest": "circumflex",
           "vextendsingle": "bar", "quotesingle": "quoteright", "epsilon1": "epsilon",
           "phi1": "varphi", "f_f": "ff", "f_i": "fi", "f_l": "fl", "f_f_i": "ffi", "f_f_l": "ffl"}
-# layout rather than meaning: line-break hyphens, spaces, list bullets, underbrace fill
-_IGNORE = {"hyphen", "sfthyphen", "hyphen.alt", "space", "visiblespace", "bullet", "braceex"}
+# layout rather than meaning: spaces, list bullets, underbrace fill
+_IGNORE = {"space", "visiblespace", "bullet", "braceex"}
+_HYPHEN = {"hyphen", "sfthyphen", "hyphen.alt", "endash"}
 _DELIM = re.compile(r"(bracket|paren|brace|angbracket|floor|ceiling)(left|right)(\w*)$")
 _BIGOP = re.compile(r"(summation|integral|contintegral|product|coproduct|union|intersection|logicaland|logicalor|"
                     r"circleplus|circlemultiply|circledot|radical|slash|backslash)")
@@ -177,13 +201,23 @@ def canon(toks, body=10.0):
     # a baseline crowded with glyphs of one smaller size is text (a footnote), not scripts
     crowd = Counter((t.page, round(t.y0), round(t.size, 1)) for t in toks if t.kind == "g")
     out, base = [], 0.0
-    for t in toks:
+    for idx, t in enumerate(toks):
+        if t.kind in "cm":
+            if t.kind == "m" or not (out and out[-1][0] == "CROP"):     # a crop may come in several pieces
+                out.append((t.name, t))
+            continue
         if t.kind == "r":
             if t.x1 - t.x0 > t.y1 - t.y0:
                 out.append(("R", t))
             continue
         n = _ALIAS.get(t.name, t.name)
         if n in _IGNORE:
+            continue
+        if n in _HYPHEN:
+            after = next((u for u in toks[idx + 1:idx + 4] if u.kind == "g"), None)
+            if after is None or after.page != t.page or after.x0 < t.x0:
+                continue                                # end of a line
+            out.append(("hyphen", t))
             continue
         delim = _DELIM.match(n)
         ex = t.font.startswith(("CMEX", "EUEX"))

@@ -4,7 +4,10 @@ local function unwrap(x, last)
   while x and (x.t=='Emph' or x.t=='Strong') do x = x.content[last and #x.content or 1] end
   return x
 end
-local function first(b) return unwrap(b.content[1], false) end
+local function first(b)
+  local i = (b.content[1] and b.content[1].t=='RawInline') and 2 or 1       -- skip a chunk mark
+  return unwrap(b.content[i], false)
+end
 local function last(b) return unwrap(b.content[#b.content], true) end
 
 -- Marker puts spaces around inline math: drop them before punctuation and after '('

@@ -20,8 +20,7 @@ class Result:
     spans: dict                                     # formula number -> indices into book
     book: list                                      # canonical book stream
     bad: set = field(default_factory=set)           # formulas that do not compile
-    missing: list = field(default_factory=list)     # (page, text): book text absent from the OCR
-    extra: list = field(default_factory=list)       # (page, text): OCR text absent from the book
+    diffs: list = field(default_factory=list)       # (page, book text, OCR text) outside formulas
     matched: float = 0.0                            # fraction of the book's tokens that align
 
 
@@ -108,7 +107,7 @@ def compare(book, ocr, body=10.0, matrices=()):
     """Align two canonical streams; ocr tokens carry formula tags."""
     ids = {}
     enc = [[ids.setdefault(t, len(ids)) for t, _ in s] for s in (book, ocr)]
-    flags, spans, pairs, missing, extra, equal = {}, {}, {}, [], [], 0
+    flags, spans, pairs, diffs, equal, match = {}, {}, {}, [], 0, {}
     k = 10.0 / body
 
     def flag(n, why):
@@ -119,6 +118,7 @@ def compare(book, ocr, body=10.0, matrices=()):
         if op.tag == "equal":
             equal += j - i
             for d in range(j - i):
+                match[a + d] = i + d
                 tb, to = book[i + d][1], ocr[a + d][1]
                 n = to.tag
                 if not n:
@@ -146,38 +146,124 @@ def compare(book, ocr, body=10.0, matrices=()):
             for n in tags:
                 spans.setdefault(n, []).extend(range(i, j))
                 flag(n, why)
-        elif i < j:
-            missing.append((book[i][1].page, i, _text(book[i:j])))
-        else:
+        elif {t for t, _ in book[i:j] + ocr[a:b]} == {"R"}:
+            continue                        # ruling in tables and the like
+        elif not _line_break(book, ocr, i, j, a, b):
             page = book[min(i, len(book) - 1)][1].page if book else 0
-            extra.append((page, i, _text(ocr[a:b])))
+            diffs.append([page, i, j, _text(book[i:j]), _text(ocr[a:b])])
+    extent = {}
+    for at, (_, t) in enumerate(ocr):
+        if t.tag:
+            extent.setdefault(t.tag, [at, at])[1] = at
     for n, ps in pairs.items():
         for why in geometry(ps, k, n in matrices):
             flag(n, why)
     for n, s in spans.items():
         s.sort()
-        # drop stray matches far from the rest of the formula
-        runs = [[s[0]]]
-        for x in s[1:]:
-            if x - runs[-1][-1] > 25:
-                runs.append([])
-            runs[-1].append(x)
-        spans[n] = max(runs, key=len)
+        if n in flags:
+            spans[n] = _bracket(match, extent[n], len(book)) or _densest(s)
     res = Result(flags, spans, book)
-    res.missing, res.extra = _merge(missing), _merge(extra)
+    res.diffs = _merge(diffs, book)
     res.matched = equal / max(1, len(book))
     return res
 
 
-def _merge(items, gap=6):
-    """Join neighbouring prose differences and keep those long enough to matter."""
+def _densest(s):
+    """The main cluster of a formula's matched glyphs, without stray matches far away."""
+    runs = [[s[0]]]
+    for x in s[1:]:
+        if x - runs[-1][-1] > 25:
+            runs.append([])
+        runs[-1].append(x)
+    run = max(runs, key=len)
+    return list(range(run[0], run[-1] + 1))
+
+
+def _bracket(match, extent, total, solid=4, reach=40):
+    """A formula's place in the book, from where the text on either side of it aligns solidly."""
+    first, last = extent
+
+    def anchored(p):
+        run = [match.get(p + d) for d in range(solid)]
+        return None not in run and run == list(range(run[0], run[0] + solid))
+
+    hi = next((match[p] - (p - last - 1) for p in range(last + 1, last + reach) if anchored(p)), None)
+    lo = next((match[p] + (first - p) for p in range(first - 1, first - reach, -1) if p >= solid - 1
+               and anchored(p - solid + 1)), None)
+    if hi is None and not any(p > last for p in match):
+        hi = total
+    if lo is None and not any(p < first for p in match):
+        lo = 0
+    # a whole lost paragraph next to the formula does not belong to it
+    if lo is None or hi is None or not 0 < hi - lo <= 3 * (last - first + 1) + 100:
+        return None
+    return list(range(lo, hi))
+
+
+def _line_break(book, ocr, i, j, a, b):
+    """True if the only difference is a hyphen at the end of one of the book's or output's lines."""
+    part = [t for t, _ in book[i:j]] + [t for t, _ in ocr[a:b]]
+    if part != ["hyphen"]:
+        return False
+    stream, at = (ocr, a) if i < j else (book, i)           # the version without the hyphen
+    if not 0 < at < len(stream):
+        return False
+    left, right = stream[at - 1][1], stream[at][1]
+    return left.page != right.page or right.x0 < left.x0
+
+
+def _merge(diffs, book, gap=3):
+    """Join differences a few glyphs apart, showing the text between them."""
     out = []
-    for page, i, text in items:
-        if out and i - out[-1][1] <= gap + len(out[-1][2]):
-            out[-1][2] += text
+    for page, i, j, b, o in diffs:
+        if out and i - out[-1][2] <= gap:
+            between = _text(book[out[-1][2]:i])
+            out[-1][2:] = [j, out[-1][3] + between + b, out[-1][4] + between + o]
         else:
-            out.append([page, i, text])
-    return [(p, t) for p, _, t in out if len(t.strip()) >= 4]
+            out.append([page, i, j, b, o])
+    return [(p, f"{_text(book[max(0, i - 25):i])}[{b}]{_text(book[j:j + 15])}", o) for p, i, j, b, o in out]
+
+
+def expected(book, cropped):
+    """The book's stream as the finished PDF should show it: crops as single tokens.
+
+    cropped: list of (token indices replaced, indices of an equation number to keep after the crop).
+    """
+    skip, put = set(), {}
+    for body, number in cropped:
+        skip |= set(body) | set(number)
+        put[min(body)] = number
+    out = []
+    for i, (t, tok) in enumerate(book):
+        if i in put:
+            if not (out and out[-1][0] == "CROP"):
+                out.append(("CROP", tok._replace(name="CROP", kind="c")))
+            out += [book[n] for n in put[i]]
+        if i not in skip:
+            out.append((t, tok))
+    return out
+
+
+def final(expected_chunks, pdf, body=10.0):
+    """Compare the finished PDF with the book. Returns (differences per chunk, glyphs off the page)."""
+    from pdfminer.pdfpage import PDFPage
+    toks = glyphs.read(pdf, crops=True)
+    with open(pdf, "rb") as f:
+        w, h = next(PDFPage.get_pages(f)).mediabox[2:]
+    off = [(t.page, t.name) for t in toks
+           if t.kind == "g" and (t.x0 < 0 or t.x1 > w or t.y0 < 0 or t.y0 + 0.5 * t.size > h)]
+    parts, current = {}, None
+    for t in toks:
+        if t.kind == "m":
+            current = int(t.name[5:])
+        elif current is not None:
+            parts.setdefault(current, []).append(t)
+    plain = lambda s: [(t.rstrip("^_"), k._replace(tag=None)) for t, k in s]       # levels were checked before
+    out = {}
+    for n, exp in expected_chunks.items():
+        res = compare(plain(exp), plain(glyphs.canon(parts.get(n, []), body)))
+        out[n] = res.diffs
+    return out, off
 
 
 def run(pdf, pages, ast, work, name="check"):
@@ -188,7 +274,7 @@ def run(pdf, pages, ast, work, name="check"):
     matrices = {n for n, m in enumerate(formulas(ast), 1)
                 if re.search(r"matrix\}|\{array\}|\{cases\}", m["c"][1])}
     res = compare(book, glyphs.canon(glyphs.read(out)), body, matrices)
-    res.bad, res.body = bad, body
+    res.bad, res.body, res.raw = bad, body, toks
     for n in bad:
         res.flags.setdefault(n, []).insert(0, "does not compile")
     for n, _ in enumerate(formulas(ast), 1):

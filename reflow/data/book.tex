@@ -1,0 +1,31 @@
+\documentclass[@SIZE@pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,mathrsfs,bm,graphicx,longtable,booktabs,array,calc,multirow,newunicodechar}
+\usepackage[normalem]{ulem}
+\usepackage[paperwidth=@WIDTH@in,paperheight=@HEIGHT@in,margin=@MARGIN@in]{geometry}
+\usepackage[hidelinks,bookmarksdepth=3]{hyperref}
+\hypersetup{pdftitle={@TITLE@}}
+\newunicodechar{□}{\ensuremath{\square}}\newunicodechar{■}{\ensuremath{\blacksquare}}
+\newunicodechar{‐}{-}\newunicodechar{−}{\ensuremath{-}}
+\providecommand\tightlist{\itemsep0pt\parskip0pt}
+\newcounter{none}
+\newsavebox\picbox
+\newcommand\pandocbounded[1]{\sbox\picbox{#1}%
+  \ifdim\wd\picbox>\linewidth\resizebox{\linewidth}{!}{\usebox\picbox}\else\usebox\picbox\fi}
+\setcounter{secnumdepth}{-1}
+\setlength{\parskip}{3pt}\setlength{\parindent}{1em}
+\setlength{\LTpre}{4pt}\setlength{\LTpost}{4pt}
+\abovedisplayskip=4pt plus 2pt \belowdisplayskip=4pt plus 2pt
+\abovedisplayshortskip=2pt \belowdisplayshortskip=3pt
+\emergencystretch=3em
+\newsavebox\fitbox
+% #1 = equation number (may be empty), #2 = math. Shrinks only displays wider than the line.
+\newcommand\fitdisp[2]{%
+  \sbox\fitbox{$\displaystyle #2$}%
+  \ifdim\wd\fitbox>\linewidth
+    \typeout{FITDISP \the\wd\fitbox\space \the\linewidth}%
+    \def\fitbody{\resizebox{\linewidth}{!}{\usebox\fitbox}}%
+  \else\def\fitbody{\usebox\fitbox}\fi
+  \ifx\relax#1\relax\[\fitbody\]\else\[\fitbody\tag{#1}\]\fi}
+\pagestyle{empty}
+\begin{document}\thispagestyle{empty}

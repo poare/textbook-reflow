@@ -104,11 +104,20 @@ def _signs(x):
     return [_signs(v) for v in x] if isinstance(x, list) else x
 
 
+def _minus(x):
+    """A prose "-1" is a minus sign, not a hyphen."""
+    if isinstance(x, dict):
+        if x.get("t") == "Str":
+            return {"t": "Str", "c": re.sub(r"^([(\[{]*)-(?=\d)", "\\1\u2212", x["c"])}
+        return {k: _minus(v) for k, v in x.items()} if x.get("t") != "Math" else x
+    return [_minus(v) for v in x] if isinstance(x, list) else x
+
+
 def to_ast(text):
     p = subprocess.run(["pandoc", "-f", PANDOC_FROM, "-t", "json"], input=clean(text),
                        capture_output=True, text=True, check=True)
     ast = json.loads(p.stdout)
-    ast["blocks"] = [_signs(b) if b["t"] == "Table" else b for b in ast["blocks"]]
+    ast["blocks"] = [_signs(b) if b["t"] == "Table" else _minus(b) for b in ast["blocks"]]
     for m in formulas(ast):
         m["c"][1] = clean_math(m["c"][1])
     return ast

@@ -22,6 +22,20 @@ def parse_device(s):
     return s, (float(m[1]), float(m[2]), 0.13)
 
 
+def mark_chunks(asts):
+    """Join chunk ASTs, leaving an invisible mark where each begins so that check.final can find it."""
+    whole = dict(asts[0][1], blocks=[])
+    for n, ast in asts:
+        mark = r"\pdfliteral page{/CHUNK%d BMC EMC}" % n
+        blocks = list(ast["blocks"])
+        if blocks and blocks[0]["t"] == "Para":         # inline, so that a paragraph can run on across chunks
+            blocks[0] = {"t": "Para", "c": [{"t": "RawInline", "c": ["latex", mark]}] + blocks[0]["c"]}
+        else:
+            blocks.insert(0, {"t": "RawBlock", "c": ["latex", r"\leavevmode" + mark if not blocks else mark]})
+        whole["blocks"] += blocks
+    return whole
+
+
 def build(ast, work, pdf, out, device, size, title):
     w, h, margin = device
     stem = "book_" + re.sub(r"\W", "_", Path(out).stem)
@@ -29,22 +43,26 @@ def build(ast, work, pdf, out, device, size, title):
     if link.is_symlink():
         link.unlink()
     link.symlink_to(Path(pdf).resolve())
+    body = subprocess.run(["pandoc", "-f", "json", "-t", "latex", "--wrap=none", "-L", str(DATA / "fit.lua")],
+                          input=json.dumps(ast), capture_output=True, text=True, check=True).stdout
+    body = body.replace("\\endhead\n", "\\endfirsthead\n\\endhead\n")     # no repeated heading when a table crosses a page
     tex = work / f"{stem}.tex"
-    subprocess.run(["pandoc", "-f", "json", "-s", "-t", "latex", "-o", str(tex),
-                    "-H", str(DATA / "header.tex"), "-L", str(DATA / "fit.lua"),
-                    "-V", f"geometry:paperwidth={w}in,paperheight={h}in,margin={margin}in",
-                    "-V", f"fontsize={size}pt", "-V", "pagestyle=empty", "-V", "hidelinks=true",
-                    "-M", f"title-meta={title}"],
-                   input=json.dumps(ast), text=True, check=True)
+    head = (DATA / "book.tex").read_text()
+    title = re.sub(r"[^\w\s.,()-]", " ", title)
+    for a, b in (("SIZE", size), ("WIDTH", w), ("HEIGHT", h), ("MARGIN", margin), ("TITLE", title)):
+        head = head.replace(f"@{a}@", str(b))
+    tex.write_text(head + body + "\n\\end{document}\n")
     made = work / f"{stem}.pdf"
     made.unlink(missing_ok=True)
     for _ in range(2):                              # second pass for bookmarks
-        subprocess.run(["lualatex", "-interaction=nonstopmode", tex.name], cwd=work,
+        subprocess.run(["pdflatex", "-interaction=nonstopmode", tex.name], cwd=work,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     log = (work / f"{stem}.log").read_text(errors="replace")
     if not made.exists():
-        raise RuntimeError(f"lualatex produced no PDF; see {work / (stem + '.log')}")
+        raise RuntimeError(f"pdflatex produced no PDF; see {work / (stem + '.log')}")
     made.replace(out)
     shrunk = [float(b) / float(a) for a, b in re.findall(r"FITDISP ([\d.]+)pt ([\d.]+)pt", log)]
-    return {"errors": len(re.findall(r"^!", log, re.M)), "shrunk": len(shrunk), "smallest": min(shrunk, default=1.0),
+    over = [float(x) for x in re.findall(r"Overfull \\hbox \(([\d.]+)pt too wide", log)]
+    return {"errors": re.findall(r"^! (.*)", log, re.M), "shrunk": len(shrunk), "smallest": min(shrunk, default=1.0),
+            "overfull": [x for x in over if x > margin * 72.27 - 2],
             "missing_glyphs": sorted(set(re.findall(r"Missing character: There is no (\S+)", log)))}

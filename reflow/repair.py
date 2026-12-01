@@ -13,10 +13,22 @@ K = DPI / 72
 NUMBER = re.compile(r"(?:\\quad\s*\((\d[\d.]*[a-z]?)\)|\((\d+\.\d[\d.]*[a-z]?)\))\s*$")
 
 
+def _core(t):
+    """A vertical range (pt) that certainly holds ink of this token."""
+    if t.kind == "r":
+        return t.y0, t.y1
+    if t.font.startswith("CMEX"):
+        return t.y0 - 0.5 * t.size, t.y0 - 0.1 * t.size
+    return t.y0 + 0.05 * t.size, t.y0 + 0.4 * t.size
+
+
 class Cropper:
-    def __init__(self, pdf, work, body=10.0, size=10.0):
+    def __init__(self, pdf, work, body=10.0, size=10.0, raw=()):
         self.pdf, self.dir, self.body, self.scale = pdf, work / "pages", body, size / body
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.raw, self.problems, self.number = {}, [], []
+        for t in raw:
+            self.raw.setdefault(t.page, []).append(t)
         self.ink = lru_cache(maxsize=8)(self._ink)
 
     def _ink(self, page):
@@ -30,7 +42,7 @@ class Cropper:
         """Bounding box (pt) of the ink of these tokens."""
         ink = self.ink(toks[0].page)
         h = ink.shape[0]
-        x0, x1 = min(t.x0 for t in toks) - 0.4, max(t.x1 for t in toks) + 0.6
+        x0, x1 = min(t.x0 for t in toks) - 0.2, max(t.x1 for t in toks) + 0.15
         top, bottom = max(t.y1 for t in toks) + 0.6 * self.body, min(t.y0 for t in toks)
         cols = ink[:, max(0, int(x0 * K)):int(x1 * K)].any(1)
         gap = int((1.0 if inline else 2.0) * K)
@@ -52,17 +64,123 @@ class Cropper:
         return (r"\includegraphics[page=%d,pagebox=mediabox,viewport=%.2f %.2f %.2f %.2f,clip,scale=%.4f]{%s}"
                 % (page, x0, y0, x1, y1, self.scale, "book.pdf"))
 
+    def _settle(self, page, box, reach=1.5):
+        """Widen a box slightly, if needed, until no ink crosses its edges; says whether that worked."""
+        ink = self.ink(page)
+        h, w = ink.shape
+
+        def px(b):
+            return (max(1, int(b[0] * K)), max(1, int(h - b[3] * K)),
+                    min(w - 2, int(np.ceil(b[2] * K))), min(h - 2, int(np.ceil(h - b[1] * K))))
+
+        box = list(box)
+        for _ in range(int(reach * K) + 1):
+            l, t, r, b = px(box)
+            cut = (bool((ink[t:b, l] & ink[t:b, l - 1]).any()), bool((ink[b, l:r] & ink[b + 1, l:r]).any()),
+                   bool((ink[t:b, r] & ink[t:b, r + 1]).any()), bool((ink[t, l:r] & ink[t - 1, l:r]).any()))
+            if not any(cut):
+                return tuple(box), True
+            for e, hit in enumerate(cut):
+                if hit:
+                    box[e] += (-1 if e < 2 else 1) / K
+        return tuple(box), False
+
+    def _verify(self, page, box, toks, siblings=None):
+        """Problems with a crop: formula glyphs outside it, or other glyphs inside it."""
+        x0, y0, x1, y1 = box
+        # everything TeX wrote between the formula's first and last glyph is part of it
+        raw = self.raw.get(page, [])
+        where = {id(t): i for i, t in enumerate(raw)}
+        at = [where[id(t)] for t in toks if id(t) in where]
+        mine = set(map(id, toks)) | {id(t) for s in siblings or [] for t in s}
+        if at:
+            end = max(at) + 1
+            while end < len(raw) and raw[end].font.startswith("CMEX") and raw[end].name.endswith(("ex", "bt", "mid")):
+                end += 1
+            mine |= {id(t) for t in raw[min(at):end]}
+        for t in toks:
+            if t.x0 < x0 - 0.5 or t.x1 > x1 + 0.5 or not y0 - 0.5 <= _core(t)[1] or not _core(t)[0] <= y1 + 0.5:
+                return f"{t.name} lies outside the crop"
+        for t in raw:
+            if id(t) in mine or t.name in ("space", "visiblespace"):
+                continue
+            lo, hi = _core(t)
+            if min(t.x1, x1) - max(t.x0, x0) > 0.7 and lo > y0 and hi < y1:
+                return f"{t.name} from outside the formula is in the crop"
+        return None
+
+    def _fit(self, toks, inline, clamp):
+        """Best box for these tokens, and what is wrong with it (None if nothing)."""
+        page = toks[0].page
+        box = self._box(toks, inline)
+        if clamp:
+            box = (box[0], max(box[1], clamp[0]), box[2], min(box[3], clamp[1]))
+        settled, clean = self._settle(page, box)
+        problem = self._verify(page, settled, toks)
+        if not problem and clean:
+            return settled, None
+        return box, problem or "ink crosses the edge of the crop"
+
+    def _pieces(self, toks, inline, clamp=None):
+        """Boxes showing these tokens: one if possible, else slices that each keep to their own glyphs' height."""
+        page = toks[0].page
+        box, problem = self._fit(toks, inline, clamp)
+        if not problem:
+            return page, [box]
+        if inline:
+            slices = [[]]
+            for t in sorted(toks, key=lambda t: t.x0):
+                if slices[-1] and t.x0 >= max(u.x1 for u in slices[-1]) - 0.05:
+                    slices.append([])
+                slices[-1].append(t)
+            boxes = []
+            for k, part in enumerate(slices):
+                lo, hi = self._extent(part)
+                left = min(t.x0 for t in part) - (0.2 if k == 0 else 0)
+                right = min(t.x0 for t in slices[k + 1]) if k + 1 < len(slices) else max(t.x1 for t in part) + 0.15
+                boxes.append((left, lo, right, hi))
+            fitted = [self._tighten(page, b, part) for b, part in zip(boxes, slices)]
+            boxes = [b for b, _ in fitted]
+            if all(ok for _, ok in fitted) and not any(self._verify(page, b, part, slices)
+                                                       for b, part in zip(boxes, slices)):
+                return page, boxes
+        self.problems.append(problem)
+        return page, [box]
+
+    def _tighten(self, page, box, part):
+        """Move the top and bottom edges in, no further than the glyphs' middles, until no ink crosses them."""
+        ink = self.ink(page)
+        h, w = ink.shape
+        x0, y0, x1, y1 = box
+        l, r = max(1, int(x0 * K)), min(w - 2, int(np.ceil(x1 * K)))
+        low, high = min(_core(t)[0] for t in part), max(_core(t)[1] for t in part)
+        while y1 > high:
+            t = max(1, int(h - y1 * K))
+            if not (ink[t, l:r] & ink[t - 1, l:r]).any():
+                break
+            y1 -= 1 / K
+        while y0 < low:
+            b = min(h - 2, int(np.ceil(h - y0 * K)))
+            if not (ink[b, l:r] & ink[b + 1, l:r]).any():
+                break
+            y0 += 1 / K
+        return (x0, y0, x1, y1), y1 > high and y0 < low
+
     def crop(self, source, display, toks):
-        """LaTeX (math mode) showing these book tokens, or None."""
+        """LaTeX (math mode) showing these book tokens, or None. Sets self.problems and self.number."""
+        self.problems, self.number = [], []
         if not toks:
             return None
         if display:
-            number, toks = _strip_number(source, toks)
+            number, body = _strip_number(source, toks)
+            self.number = [t for t in toks if id(t) not in set(map(id, body))]
+            toks = body
             if not toks:
                 return None
             parts = []
             for page in sorted({t.page for t in toks}):
-                g = self._include(page, self._box([t for t in toks if t.page == page], False))
+                _, boxes = self._pieces([t for t in toks if t.page == page], False)
+                g = self._include(page, boxes[0])
                 parts.append(r"\vcenter{\hbox{%s}}" % g)
             body = parts[0] if len(parts) == 1 else r"\begin{gathered}%s\end{gathered}" % r"\\".join(parts)
             return body + (r" \quad (%s)" % number if number else "")
@@ -77,11 +195,9 @@ class Cropper:
         for part in lines:
             main = [t.y0 for t in part if t.kind == "g" and t.size > 0.85 * self.body and not t.font.startswith("CMEX")]
             y = main[0] if main else part[0].y0
-            x0, y0, x1, y1 = self._box(part, True)
-            lo, hi = self._extent(part)
-            y0, y1 = max(y0, lo), min(y1, hi)
-            g = self._include(part[0].page, (x0, y0, x1, y1))
-            out.append(r"\raisebox{%.2fpt}{%s}" % ((y0 - y) * self.scale * 1.00375, g))
+            page, boxes = self._pieces(part, True, self._extent(part))
+            out.append("".join(r"\raisebox{%.2fpt}{%s}" % ((b[1] - y) * self.scale * 1.00375, self._include(page, b))
+                               for b in boxes))
         return r"\allowbreak ".join(out)
 
     def _extent(self, toks):
