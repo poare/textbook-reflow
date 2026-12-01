@@ -25,7 +25,12 @@ def candidates(text):
     lines = [l.strip() for l in text.split("\n") if l.strip()]
     arabic, roman = set(), set()
     for l in lines[:2] + lines[-2:]:
-        for w in (l.split()[0], l.split()[-1]):
+        ws = l.split()
+        ends = [ws[0], ws[-1]]
+        for part in (ws, ws[::-1]):             # "1 56" is 156
+            run = [w for k, w in enumerate(part[:3]) if all(re.fullmatch(r"\d{1,2}", x) for x in part[:k + 1])]
+            ends += ["".join(run[::-1] if part is not ws else run)] if len(run) > 1 else []
+        for w in ends:
             if re.fullmatch(r"\d{1,4}", w):
                 arabic.add(int(w))
             elif ROMAN.fullmatch(w):
@@ -38,7 +43,7 @@ def offsets(found, pages, reach=12):
     out = {}
     for p in pages:                             # a page's own number, if the pages nearby confirm it
         votes = Counter(q - n for q in range(p - reach, p + reach + 1) for n in found.get(q, ()))
-        own = [p - n for n in found.get(p, ()) if votes[p - n] >= 4]
+        own = [p - n for n in found.get(p, ()) if votes[p - n] >= max(4, 0.4 * max(votes.values()))]
         if own:
             out[p] = max(own, key=lambda o: votes[o])
     known = sorted(out)

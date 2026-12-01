@@ -39,7 +39,7 @@ The first run on a TeX-made PDF downloads the OCR model.
 
 TeX-made PDFs take roughly 20 s per page on an M3 Max, nearly all of it OCR; scans take about a second. Finished OCR chunks are kept, so an interrupted run resumes when the same command is repeated, and adding a device needs no new OCR. Try a few pages first with `--pages`.
 
-Each run writes `report.md` in the work folder and exits with code 1 if it lists any problem: formulas that could not be repaired, crops that clip a symbol or show a neighbor, any difference between the finished PDF and the book, text off the page, or TeX errors. For scans it lists marks that may have been attached to the wrong line, irregularly spaced lines and any ink lost or removed. Read it before trusting the result.
+Each run writes `report.md` in the work folder and exits with code 1 if it lists any problem: formulas that could not be repaired, crops that clip a symbol or show a neighbor, any difference between the finished PDF and the book, text off the page, or TeX errors. For scans it lists marks and fractions that may have been attached to the wrong line, irregularly spaced lines and any ink lost or removed. Read it before trusting the result.
 
 Each page of the result shows the printed page numbers of the book it holds, such as 46–47, in the corner. They are also stored as page labels, so "go to page 46" works in readers that support labels, and as bookmarks every ten pages.
 
@@ -55,7 +55,7 @@ TeX-made PDFs:
 
 Scans (`ink.py`):
 
-1. **Read**: each page is straightened, and every blob of ink is assigned to a text line by its position relative to the baselines. Figures are kept whole.
+1. **Read**: each page is straightened, and every blob of ink is assigned to a text line by its position relative to the baselines. Figures (`figures.py`) are cut out whole, in gray or color.
 2. **Cut**: lines are cut at word gaps. The searchable text layer, if there is one, tells words from math and finds line-end hyphens. Nothing is printed from it.
 3. **Set**: pdfLaTeX breaks the pieces into new lines. Displays and figures wider than the screen are shrunk to fit.
 4. **Check**: every blob must be printed exactly once. Small marks that sit closer to another line's ink are listed.

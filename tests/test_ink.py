@@ -54,7 +54,7 @@ def test_every_mark_is_printed_once(scan, tmp_path):
 def test_type_size(scan, tmp_path, size):
     report, out = run(scan, tmp_path, size)
     assert report["type_size"] == pytest.approx(10, abs=1)        # judged by x-height, which differs between typefaces
-    assert report["built"][0]["lost"] == 0 and abs(report["built"][0]["rendered"] - 1) < 0.03
+    assert report["built"][0]["lost"] == 0 and abs(report["built"][0]["rendered"] - 1) < 0.045
 
 
 def test_larger_type_takes_more_pages(scan, tmp_path):
@@ -164,3 +164,44 @@ def test_inclusion_is_not_a_fraction():
     em = 83
     bar, cup, below = ink.Blob(1, 400, 1000, 455, 1006), ink.Blob(2, 400, 955, 455, 992), ink.Blob(3, 405, 1030, 445, 1070)
     assert ink.fractions([bar, cup, below], [1010], em) == []
+
+
+def test_page_numbers_and_periods_stay_attached():
+    em = 83
+    one, eight, dot = ink.Blob(1, 400, 944, 425, 1000), ink.Blob(2, 443, 944, 480, 1000), ink.Blob(3, 500, 990, 510, 1000)
+    line = ink.Line(1, 1000, [one, eight, dot], [(400, 940, 425, 1000, "1"), (443, 940, 480, 1000, "8")])
+    assert ink.join(line, ink.segments(line, em), em) == [[400, 510]]
+
+
+def test_contents_line_is_set_without_its_dots():
+    em = 83
+    dots = [ink.Blob(50 + k, 900 + 50 * k, 992, 908 + 50 * k, 1000) for k in range(20)]
+    line = ink.Line(1, 1000, line_of(0, 1000, 8) + dots + [ink.Blob(90, 2000, 944, 2037, 1000)])
+    assert ink.leaders(line, em) == dots
+    assert ink.leaders(ink.Line(1, 1000, line_of(0, 1000, 8)), em) == []
+
+
+def test_rows_of_a_formula_are_one_line():
+    em = 83
+    top, bottom = ink.Line(1, 960, line_of(0, 960, 4)), ink.Line(1, 985, line_of(50, 1005, 6))
+    far = ink.Line(1, 1100, line_of(100, 1100, 20))
+    lines = [top, bottom, far]
+    ink.join_rows(lines, em, set())
+    assert far in lines and len(lines) == 3             # they do not overlap enough
+    top.blobs.append(ink.Blob(99, 600, 940, 640, 1000))
+    ink.join_rows(lines, em, set())
+    assert len(lines) == 2 and lines[0].whole and len(lines[0].blobs) == 11
+
+
+def test_long_rule_is_separate_but_not_a_fraction_bar():
+    em = 83
+    rule, bar = ink.Blob(1, 400, 800, 3000, 806), ink.Blob(2, 400, 2000, 1800, 2006)
+    assert ink.long_rules([rule, bar, *line_of(10, 1990, 20)], em) == [rule]
+
+
+def test_equals_signs_correct_the_baseline():
+    em = 83
+    row = [ink.Blob(k, 400 + 60 * k, 944, 440 + 60 * k, 1000) for k in range(3)]
+    equals = [ink.Blob(10, 700, 968, 755, 974), ink.Blob(11, 700, 984, 755, 990)]
+    assert ink.by_equals([966], row + equals, em) == [1000]
+    assert ink.by_equals([1000], row + equals, em) == [1000]

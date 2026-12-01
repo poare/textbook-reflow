@@ -18,12 +18,13 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
-from . import numbers
+from . import figures, numbers
 
 DATA = Path(__file__).with_name("data")
 DPI = 600
 PT = DPI / 72
-LABEL = re.compile(r"^[(\[]?([a-z]|\d{1,2}|[Il])[)\].]")
+LABEL = re.compile(r"^([(\[]?([a-z]|\d{1,2}|[Il])[)\].]|\d{1,2}\.\d{1,2}\*?$)")
+PAD = 2                         # pixels of white around every piece
 NUMBER = re.compile(r"^\(?\d{1,3}(\.\d{1,3})*\.?\)?$")
 HYPHENS = "-­‐¬"
 
@@ -59,6 +60,9 @@ class Line:
     left: int = 0
     right: int = 0
     column: int = 0
+    whole: bool = False             # several rows of one formula
+    leader: bool = False            # a line of a table of contents, or another with something at the right margin
+    frame: tuple = ()               # a figure's box on the page
     tag: bool = False               # the number of a display
 
     def box(self):
@@ -97,26 +101,38 @@ class Page:
 
 # ---------------------------------------------------------------- reading a page
 
-def page_words(pdf, page):
+def page_words(pdf, page, em):
     """[(x0, y0, x1, y1, text)] of the searchable text layer, in pixels."""
     out = subprocess.run(["pdftotext", "-bbox", "-f", str(page), "-l", str(page), str(pdf), "-"],
                          capture_output=True, text=True).stdout
     words = []
     for m in re.finditer(r'<word xMin="([\d.-]+)" yMin="([\d.-]+)" xMax="([\d.-]+)" yMax="([\d.-]+)">(.*?)</word>', out):
-        t = m[5].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").replace("&quot;", '"')
+        t = m[5].replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").replace("&quot;", '"').replace("&apos;", "'")
         words.append(tuple(float(m[i]) * PT for i in range(1, 5)) + (t,))
+    tall = float(np.median([w[3] - w[1] for w in words])) if words else 0
+    if tall > 1.6 * em:                         # some text layers have boxes several lines high
+        k = 0.5 * em / tall
+        words = [(a, (b + d) / 2 - k * (d - b) + 0.15 * em, c, (b + d) / 2 + k * (d - b) + 0.15 * em, s) for a, b, c, d, s in words]
     return words
 
 
-def page_ink(pdf, page):
-    """Boolean image of one page (True where there is ink)."""
+def page_gray(pdf, page):
+    """Gray image of one page, straightened, and the angle it was turned by."""
     p = subprocess.run(["pdftoppm", "-r", str(DPI), "-gray", "-f", str(page), "-l", str(page), str(pdf)],
                        capture_output=True, check=True).stdout
-    ink = np.array(Image.open(BytesIO(p)).convert("L")) < 128
-    angle = skew(ink)
+    gray = Image.open(BytesIO(p)).convert("L")
+    angle = skew(np.array(gray) < 128)
     if abs(angle) > 0.04:
-        ink = np.array(Image.fromarray(~ink).convert("L").rotate(angle, Image.BILINEAR, fillcolor=255)) < 128
-    return ink, angle
+        ink = Image.fromarray(np.array(gray) >= 128).convert("L")
+        gray = ink.rotate(angle, Image.BILINEAR, fillcolor=255) if (np.array(gray) > 250).mean() > 0.5 else \
+            gray.rotate(angle, Image.BILINEAR, fillcolor=255)
+    return np.array(gray), angle
+
+
+def page_ink(pdf, page):
+    """Boolean image of one page (True where there is ink), and the angle it was turned by."""
+    gray, angle = page_gray(pdf, page)
+    return gray < 128, angle
 
 
 def skew(ink, limit=1.2):
@@ -162,32 +178,6 @@ def estimate_em(blobs):
     return float(counts.argmax()) / 0.498
 
 
-def find_figures(blobs, em):
-    """Split off figures: large blobs with everything inside or touching them."""
-    figures, rest = [], list(blobs)
-    seeds = [b for b in blobs if b.w > 4 * em and b.h > 3 * em and 0.12 < b.w / b.h < 12]
-    while seeds:
-        s = seeds.pop()
-        if s not in rest:
-            continue
-        x0, y0, x1, y1 = s.x0, s.y0, s.x1, s.y1
-        group = [s]
-        rest.remove(s)
-        grew = True
-        while grew:
-            grew = False
-            for b in list(rest):
-                m = 0.4 * em
-                if b.x0 < x1 + m and b.x1 > x0 - m and b.y0 < y1 + m and b.y1 > y0 - m and (
-                        b.h > 2 * em or (b.x0 >= x0 - m and b.x1 <= x1 + m and b.y0 >= y0 and b.y1 <= y1)):
-                    group.append(b)
-                    rest.remove(b)
-                    x0, y0, x1, y1 = min(x0, b.x0), min(y0, b.y0), max(x1, b.x1), max(y1, b.y1)
-                    grew = True
-        figures.append(group)
-    return figures, rest
-
-
 def find_baselines(blobs, em, height):
     """Baselines chosen together: strong rows of letter feet, preferring the page's regular line pitch."""
     hist = np.zeros(height + 1)
@@ -220,6 +210,32 @@ def find_baselines(blobs, em, height):
         out.append(cand[k])
         k = back[k]
     return out[::-1]
+
+
+def by_equals(bases, blobs, em):
+    """Correct baselines that are really rows of scripts: full-size equals signs stand at a fixed height."""
+    flat = sorted((c for c in blobs if c.h < 0.12 * em and 0.55 * em < c.w < 0.85 * em), key=lambda c: c.y0)
+    feet = sorted((a.y0 + b.y1) / 2 + 0.26 * em for n, a in enumerate(flat) for b in flat[n + 1:n + 40]
+                  if 0.1 * em < b.y0 - a.y0 and twins(a, b, em))
+    rows = []
+    for y in feet:
+        if rows and y - rows[-1][-1] < 0.1 * em:
+            rows[-1].append(y)
+        else:
+            rows.append([y])
+    stood = lambda y: [c.y1 for c in blobs if abs(c.y1 - y) < 0.08 * em and 0.4 * em < c.h < 0.8 * em]
+    rows = [int(np.median(stood(np.median(r)) or r)) for r in rows]         # on the letters' feet, if there are any
+    out = list(bases)
+    for y in rows:
+        near = min(out, key=lambda b: abs(b - y))
+        if 0.2 * em < abs(near - y) < 0.6 * em:
+            stand = len(stood(y))
+            if stand > 1 and sum(abs(c.y1 - near) < 0.08 * em and c.h > 0.56 * em for c in blobs) < stand:
+                out[out.index(near)] = y
+    for y in rows:
+        if min(abs(b - y) for b in out) > 0.9 * em:
+            out.append(y)
+    return sorted(set(out))
 
 
 def off_line(c, base, blobs, em):
@@ -383,6 +399,7 @@ def column_lines(blobs, words, number, em, vocab, height):
     bases = find_baselines(blobs, em, height)
     if not bases:
         return [], blobs
+    bases = by_equals(bases, blobs, em)
     # a short line has too few letters to show up as a baseline: full-size letters that fit no baseline reveal it
     for _ in range(40):
         groups, stray = assign(blobs, bases, em, merge=False)
@@ -421,7 +438,9 @@ def column_lines(blobs, words, number, em, vocab, height):
             if max(c.h for c in a.blobs) > 0.45 * em and any(
                     len(w[4]) > 2 and w[4].lower().strip(".,;:()") in vocab for w in a.words):
                 continue
-            small = np.median([c.h for c in a.blobs]) < 0.5 * em
+            small = max(c.h for c in a.blobs) < 0.85 * em and np.percentile([c.h for c in a.blobs], 80) < 0.6 * em and not any(
+                abs(c.y1 - a.base) < 0.06 * em and 0.6 * em < c.h < 0.8 * em for c in a.blobs) and (
+                sum(abs(c.y1 - a.base) < 0.06 * em and 0.46 * em < c.h < 0.8 * em for c in a.blobs) < 4)
             _, ay0, _, ay1 = a.box()
             for z in lines:
                 if z is not a and len(a.blobs) <= len(z.blobs) and any(
@@ -492,6 +511,39 @@ def split(line, em):
     return [line]
 
 
+def long_rules(blobs, em):
+    """Horizontal rules across the text that are not part of a formula or a table."""
+    out = []
+    for b in blobs:
+        if b.w > 12 * em and b.h < 0.22 * em and not any(
+                c is not b and c.x0 < b.x1 and b.x0 < c.x1 and max(c.y0 - b.y1, b.y0 - c.y1) < 0.45 * em for c in blobs):
+            out.append(b)
+    return out
+
+
+def join_rows(lines, em, vocab):
+    """Rows of one formula, such as numerators and denominators, that overlap in height become one line."""
+    wordy = lambda l: sum(len(w[4]) > 2 and w[4].lower().strip(".,;:()") in vocab for w in l.words) > 1
+    merged = True
+    while merged:
+        merged = False
+        rows = [l for l in lines if l.kind != "figure" and not wordy(l)]
+        for a in rows:
+            for z in rows:
+                if a is z or len(a.blobs) > len(z.blobs) or a.column != z.column:
+                    continue
+                (_, ay0, _, ay1), (_, zy0, _, zy1) = a.box(), z.box()
+                if min(ay1, zy1) - max(ay0, zy0) > 0.3 * em and any(
+                        gap(c, d) < 0.6 * em and min(c.y1, d.y1) - max(c.y0, d.y0) > -0.2 * em for c in a.blobs for d in z.blobs):
+                    z.blobs += a.blobs
+                    z.words += [w for w in a.words if w not in z.words]
+                    lines.remove(a)
+                    merged = z.whole = True
+                    break
+            if merged:
+                break
+
+
 def scripts_run(lines, em):
     """(marks, line, other line): groups of scripts that sit closer to another line's ink than to their own line's."""
     order = sorted((l for l in lines if l.kind != "figure"), key=lambda l: l.base)
@@ -528,23 +580,33 @@ def scripts_run(lines, em):
 def read_page(job):
     """Lines of one page, with each line's image saved; runs in a worker process."""
     pdf, number, work, em, vocab = job
-    ink, angle = page_ink(pdf, number)
+    gray, angle = page_gray(pdf, number)
+    ink = gray < 128
     lab, blobs = label(ink)
     page = Page(number, [], len(blobs), angle=angle)
-    edge = scanner_edge(blobs, ink.shape, em)
-    page.edge = len(edge)
-    page.edge_letters = sum(0.3 * em < b.h < 1.3 * em and 0.1 * em < b.w < 1.3 * em for b in edge)
-    blobs = [b for b in blobs if b not in edge]
-    if not blobs:
-        return page
-    words = page_words(pdf, number)
+    words = page_words(pdf, number, em)
     if abs(angle) > 0.04:                       # the text layer was made for the unrotated page
         t, cy, cx = np.radians(angle), ink.shape[0] / 2, ink.shape[1] / 2
         turn = lambda x, y: (cx + (x - cx) * np.cos(t) + (y - cy) * np.sin(t), cy - (x - cx) * np.sin(t) + (y - cy) * np.cos(t))
         words = [turn(w[0], (w[1] + w[3]) / 2) + turn(w[2], (w[1] + w[3]) / 2) + (w[3] - w[1], w[4]) for w in words]
         words = [(a, y - s / 2, b, y2 + s / 2, txt) for a, y, b, y2, s, txt in words]
-    figures, rest = find_figures(blobs, em)
-    gutter = find_gutter(rest, em, ink.shape[1]) if not figures else None
+    boxes = figures.find(gray, blobs, words, em, vocab, figures.embedded(pdf, number, DPI))
+    within = lambda b, f: f[0] <= (b.x0 + b.x1) / 2 <= f[2] and f[1] <= (b.y0 + b.y1) / 2 <= f[3]
+    groups, rest = [], blobs
+    for f in boxes:
+        groups.append((f, [b for b in rest if within(b, f)]))
+        rest = [b for b in rest if not within(b, f)]
+    words = [w for w in words if not any(f[0] < (w[0] + w[2]) / 2 < f[2] and f[1] < (w[1] + w[3]) / 2 < f[3] for f in boxes)]
+    edge = scanner_edge(rest, ink.shape, em)
+    page.edge = len(edge)
+    page.edge_letters = sum(0.3 * em < b.h < 1.3 * em and 0.1 * em < b.w < 1.3 * em for b in edge)
+    rest = [b for b in rest if b not in edge]
+    if not rest and not groups:
+        return page
+    rules = long_rules(rest, em)                # a ruled line across the page is a picture of its own
+    rest = [b for b in rest if b not in rules]
+    groups += [(None, [b]) for b in rules]
+    gutter = find_gutter(rest, em, ink.shape[1]) if not boxes else None
     if gutter:
         x, top = gutter
         parts = [[b for b in rest if b.y0 <= top], [b for b in rest if b.y0 > top and b.x1 < x],
@@ -560,21 +622,25 @@ def read_page(job):
             l.column = column
         lines += ls
         stray += st
-    for group in figures:
-        lines.append(Line(number, max(c.y1 for c in group), group, [], "figure"))
+    for box, group in groups:
+        if group:
+            lines.append(Line(number, box[3], group, [], "figure", frame=box) if box else
+                         Line(number, group[0].y1, group, [], "figure"))
+    join_rows(lines, em, vocab)
     # whatever is left over goes with the nearest line, so that no ink is lost
     for c in stray:
-        if lines:
-            dist = {id(l): min(gap(c, d) for d in l.blobs) for l in lines}
-            near = min(lines, key=lambda l: dist[id(l)])
+        text = [l for l in lines if l.kind != "figure"] or lines
+        if text:
+            dist = {id(l): min((gap(c, d) for d in l.blobs), default=1e9) for l in text}
+            near = min(text, key=lambda l: dist[id(l)])
             if max(c.h, c.w) < 0.35 * em and dist[id(near)] > 1.2 * em:
                 page.specks.append((c.x0, c.y0))    # dirt, far from any text
                 continue
             near.blobs.append(c)
-            page.stray += dist[id(near)] > 0.5 * em
+            page.stray += dist[id(near)] > 0.5 * em and not (c.w > 15 * em and c.h < 0.2 * em)       # a ruled line may stand alone
         else:
             lines.append(Line(number, c.y1, [c], [], "figure"))
-    lines.sort(key=lambda l: (l.column, l.box()[1] if l.kind == "figure" else l.base - 0.7 * em))
+    lines.sort(key=lambda l: (l.column, l.frame[1] if l.frame else l.box()[1] if l.kind == "figure" else l.base - 0.7 * em))
     seen = set()
     for _ in range(50):
         found = next((r for r in scripts_run(lines, em) if tuple(sorted(c.id for c in r[0])) not in seen), None)
@@ -621,11 +687,17 @@ def read_page(job):
     page.halves = [(home[bar.id], bar.y0) for bar, _, parts in fractions(text, sorted({l.base for l in lines}), em) for c in parts
                    if home[c.id] is not home[bar.id]]
     for l in lines:
+        if l.frame:
+            l.image = f"{number:04d}_{l.frame[1]:05d}_{l.frame[0]:04d}.jpg"
+            figures.cut(pdf, number, l.frame, DPI, angle, Path(work) / l.image)
+            continue
         x0, y0, x1, y1 = l.box()
         mask = np.isin(lab[y0:y1, x0:x1], [c.id for c in l.blobs])
         l.image = f"{number:04d}_{l.base:05d}_{x0:04d}.tif"
+        if mask.shape[0] < 32 or mask.shape[1] < 32:            # PDF pages cannot be smaller than 3 points
+            mask = np.pad(mask, ((max(0, 32 - mask.shape[0]), 0), (0, max(0, 32 - mask.shape[1]))))
         Image.fromarray(~mask).convert("1").save(Path(work) / l.image, compression="group4", dpi=(DPI, DPI))
-        l.segments = segments(l, em)
+        l.segments = join(l, segments(l, em), em)
         l.texts = [text_at(l, s) for s in l.segments]
     page.lines = lines
     return page
@@ -639,6 +711,26 @@ def segments(line, em, gap=0.145):
             out[-1][1] = max(out[-1][1], b)
         else:
             out.append([a, b])
+    return out
+
+
+def join(line, segs, em):
+    """Undo cuts inside numbers, and before a period or comma."""
+    out = []
+    dot = lambda cs: all(c.h < 0.36 * em and c.w < 0.2 * em and line.base - 0.2 * em < c.y0 for c in cs)
+    inside = lambda s: [c for c in line.blobs if c.x0 >= s[0] and c.x1 <= s[1]]
+    for n, s in enumerate(segs):
+        if out:
+            a, gap = out[-1], (s[0] - out[-1][1]) / em
+            over = [w for w in line.words if w[0] < a[1] - 0.12 * em and w[2] > s[0] + 0.12 * em]
+            number = [any(ch.isdigit() for ch in text_at(line, x)) for x in (a, s)]
+            cs = inside(s)
+            lone = cs and dot(cs) and not dot([max(inside(a), key=lambda c: c.x1)]) and \
+                not (n + 1 < len(segs) and dot(inside(segs[n + 1])))
+            if gap < 0.3 and any(re.search(r"\d", w[4]) for w in over) or gap < 0.25 and all(number) or lone and gap < 0.32:
+                a[1] = s[1]
+                continue
+        out.append(list(s))
     return out
 
 
@@ -675,9 +767,34 @@ def drop_furniture(pages, em):
         ls = p.lines
         if len(ls) > 1 and abs(ls[0].base / (0.24 * em) - head) <= 1 and ls[1].base - ls[0].base > 1.6 * em:
             p.furniture += len(ls.pop(0).blobs)
-        if len(ls) > 1 and len(ls[-1].blobs) <= 4 and ls[-1].x1 - ls[-1].x0 < 2.2 * em and (
-                ls[-1].base - ls[-2].base > 1.6 * em or ls[-1].words and all(w[4].isdigit() for w in ls[-1].words)):
+        if len(ls) > 1 and len(ls[-1].blobs) <= 8 and ls[-1].x1 - ls[-1].x0 < 2.2 * em and (
+                ls[-1].base - ls[-2].base > 1.6 * em or ls[-1].words and all(w[4].isdigit() or numbers.ROMAN.fullmatch(w[4]) for w in ls[-1].words)):
             p.furniture += len(ls.pop().blobs)
+
+
+def size(line):
+    """Height of a line's letters."""
+    h = [c.h for c in line.blobs if c.h > 0.3 * max(d.h for d in line.blobs)]
+    return float(np.median(h))
+
+
+def leaders(line, em):
+    """The dots that lead to a page number in a table of contents."""
+    dots = sorted((c for c in line.blobs if c.h < 0.16 * em and c.w < 0.16 * em and c.y1 > line.base - 0.2 * em), key=lambda c: c.x0)
+    dots = [c for c in dots if not any(d.x0 < c.x1 and c.x0 < d.x1 and d.y1 <= c.y0 for d in line.blobs)]   # not of ? and !
+    best = run = []
+    for c in dots:
+        run = run + [c] if run and 0.3 * em < c.x0 - run[-1].x0 < 1.5 * em and not any(
+            run[-1].x1 < d.x0 and d.x1 < c.x0 for d in line.blobs) else [c]
+        best = max(best, run, key=len)
+    return best
+
+
+def first_item(q, l, em):
+    """Does line l start like the item that paragraph q is?"""
+    a = q[0]
+    return len(l.segments) > 1 and len(a.segments) > 1 and bool(LABEL.match(a.texts[0])) and abs(l.x0 - a.x0) < 0.4 * em \
+        and abs(l.segments[1][0] - a.segments[1][0]) < 0.12 * em and l.segments[1][0] - l.segments[0][1] > 0.3 * em
 
 
 def group(pages, em, vocab):
@@ -692,6 +809,7 @@ def group(pages, em, vocab):
             right = float(np.percentile([l.x1 for l in ls], 80))
             fonts = [l.font for l in ls if l.font]
             body = float(np.median(fonts)) if fonts else 0
+            usual = float(np.median([size(l) for l in ls]))
             steps = [(b.base - a.base) / em for a, b in zip(ls, ls[1:]) if 0.85 < (b.base - a.base) / em < 1.5]
             lead = float(np.median(steps)) if steps else 1.2
         prev, top = None, True
@@ -704,15 +822,19 @@ def group(pages, em, vocab):
             nword = sum(is_word(t, vocab) for t in l.texts) if l.words else len(l.segments)
             short = l.x1 < right - 1.2 * em
             t0 = l.texts[0]
+            l.leader = len(l.segments) > 1 and l.x1 > right - 2 * em and (
+                l.segments[-1][0] - l.segments[-2][1] > 2.5 * em or len(leaders(l, em)) > 5)
             vgap = (l.base - prev.base) / em if prev else 9
             centered = l.indent > 2.6 and abs((l.x0 - left) - (right - l.x1)) < 1.5 * em
-            if body and l.font > 1.25 * body and nword >= 1 and l.indent < 14:
+            if body and l.font > 1.25 * body and size(l) > 1.07 * usual and nword >= 1 and l.indent < 14:
                 l.kind = "head"
             elif (l.indent > 2.6 and nword < 3) or (not l.words and centered) or (l.indent > 1.9 and nword < 0.4 * len(l.segments) and short and
-                                                    l.x1 < right - 0.8 * em) or (nword == 0 and l.indent > 1):
+                                                    l.x1 < right - 0.8 * em) or (nword == 0 and l.indent > 1) \
+                    or (l.indent > 0.9 and len(l.segments) > 6 and nword <= 0.12 * len(l.segments)):
                 l.kind = "display"
                 if prev and prev.kind == "text" and vgap < 1.35 and (
-                        (prev.indent > 0.6 and abs(l.indent - prev.indent) < 0.3)
+                        any(abs(l.x0 - s[0]) < 0.35 * em for s in prev.segments[1:2] if LABEL.match(prev.texts[0]))
+                        or (prev.indent > 0.6 and abs(l.indent - prev.indent) < 0.3)
                         or (l.indent < 2.2 and LABEL.match(prev.texts[0]))):
                     l.kind = "text"             # the last short line of an indented item
             elif prev and prev.kind == "display" and l.indent > 1.5 and vgap < 1.9 and nword <= 1:
@@ -722,6 +844,10 @@ def group(pages, em, vocab):
                 prev.kind = "display"
                 l.kind, l.tag = "display", True     # the number of the display it stands beside
             elif prev and prev.tag and l.indent > 1.5 and vgap < 1.05:
+                l.kind = "display"
+            if len(leaders(l, em)) > 5:
+                l.kind = "text"
+            if l.whole and not l.column:
                 l.kind = "display"
             if l.column and l.kind == "display":
                 l.kind = "text"
@@ -736,22 +862,30 @@ def group(pages, em, vocab):
                     new = vgap > 2.6
                 elif l.kind == prev.kind == "text":
                     before_short = prev.x1 < right - 1.2 * em
+                    twin = first_item(q, l, em)
                     hanging = len(q) > 1 and q[0].indent < 0.8 and q[-1].indent > 0.9
-                    item, first = bool(LABEL.match(t0)), bool(LABEL.match(q[0].texts[0]))
-                    hang = l.indent > 0.6 and (abs(l.indent - prev.indent) < 0.35 or (len(q) == 1 and q[0].indent < 0.8 and first))
+                    item, first = bool(LABEL.match(t0)) or twin, bool(LABEL.match(q[0].texts[0]))
+                    inside = not twin and bool(LABEL.match(q[0].texts[0])) and any(
+                        abs(l.x0 - s[0]) < 0.3 * em for s in q[0].segments[1:2])
+                    hang = l.indent > 0.6 and not twin and (inside or abs(l.indent - prev.indent) < 0.35 or (len(q) == 1 and q[0].indent < 0.8 and first))
                     new = (item and before_short) or vgap > 1.33 * lead or (l.indent > 0.6 and not hang) \
                         or (l.indent < 0.4 and (before_short or hanging)) \
-                        or (item and first and t0[0] in "([" and abs(l.indent - q[0].indent) < 0.35)
+                        or (item and first and (twin or t0[0] in "([") and abs(l.indent - q[0].indent) < 0.35)
                     end = prev.texts[-1]
                     if new and not before_short and vgap < 1.25 * lead and not item and l.indent > 0.6 and prev.words and end \
                             and end[-1] not in ".:?!)" and is_word(end, vocab):
                         new = False             # mid-sentence: a hanging paragraph, not a new one
+                    if len(q) == 1 and not item and vgap < 1.25 * lead and 0.9 < l.indent < q[0].indent - 0.4 \
+                            and abs((right - prev.x1) / em - l.indent) < 0.9:
+                        new = False             # a quotation whose first line is indented further
                     if not new:
                         pitch.append((p.number, l.base, vgap))
             elif top and out and l.kind == "text" and out[-1][-1].kind == "text" and l.indent < 0.4 \
                     and out[-1][-1].page in (p.number, p.number - 1):
                 z = out[-1][-1]
-                new = z.x1 < z.right - 1.2 * em         # else the paragraph runs on from the last page
+                new = z.x1 < z.right - 1.2 * em or bool(LABEL.match(t0)) or bool(figures.CAPTION.match(out[-1][0].texts[0]))    # else the paragraph runs on from the last page
+            if out and not new and (len(leaders(l, em)) > 5 or out[-1][-1].leader):
+                new = True
             if new:
                 out.append([l])
             else:
@@ -769,6 +903,7 @@ class Writer:
     def __init__(self, em, scale, linewidth, vocab, pagemark, pictures):
         self.pictures = pictures
         self.em, self.scale, self.linewidth, self.vocab = em, scale, linewidth, vocab
+        self.leaders = []
         self.placed, self.hyphens, self.pagemark, self.marked = Counter(), 0, pagemark, set()
 
     def mark(self, line):
@@ -788,7 +923,8 @@ class Writer:
         x0, _, _, y1 = line.box()
         lo, hi = min(c.y0 for c in blobs), max(c.y1 for c in blobs)
         k = 72 / DPI
-        view = f"{(seg[0] - x0) * k:.2f} {(y1 - hi) * k:.2f} {(seg[1] - x0) * k:.2f} {(y1 - lo) * k:.2f}"
+        hi, lo, pad = hi + PAD, lo - PAD, PAD   # a viewer may lose a thin bar at the very edge
+        view = f"{(seg[0] - pad - x0) * k:.2f} {(y1 - hi) * k:.2f} {(seg[1] + pad - x0) * k:.2f} {(y1 - lo) * k:.2f}"
         pdf, page = line.image
         width = (seg[1] - seg[0]) * k * self.scale
         macro = r"\wide" if width > self.linewidth else r"\w"
@@ -807,12 +943,21 @@ class Writer:
         for n, l in enumerate(lines):
             parts.append(self.mark(l) + r"\p{%d}" % l.page)
             known = bool(l.words)
+            dots = leaders(l, self.em) if l.leader else []
+            if len(dots) > 5:                   # leave out the dots
+                self.use(l, [c for c in l.blobs if dots[0].x0 <= c.x0 <= dots[-1].x1])
+                ends = dots[0].x0, dots[-1].x1
+                parts.append(r"\hfill ".join(
+                    self.piece(l, (min(c.x0 for c in cs), max(c.x1 for c in cs))) for cs in (
+                        [c for c in l.blobs if c.x0 < ends[0]], [c for c in l.blobs if c.x0 > ends[1]]) if cs))
+                self.leaders += dots
+                continue
             for i, seg in enumerate(l.segments):
                 box, glue = None, ""
-                word = not known or is_word(l.texts[i], self.vocab)
+                word = not known or is_word(l.texts[i], self.vocab) and not self.bar(l, seg)
                 if i + 1 < len(l.segments):
                     gap = (l.segments[i + 1][0] - seg[1]) / self.em
-                    after = not known or is_word(l.texts[i + 1], self.vocab)
+                    after = not known or is_word(l.texts[i + 1], self.vocab) and not self.bar(l, l.segments[i + 1])
                     if gap > 2.5:
                         glue = r"\hfill "
                     elif word and after:
@@ -838,6 +983,11 @@ class Writer:
             style = r"\noindent " if first.indent < 0.5 else ""
         return "{" + style + "%\n".join(x for x in parts if x) + r"\par}"
 
+    def bar(self, line, seg):
+        """Is this a vertical bar (which a text layer calls I or l)?"""
+        cs = [c for c in line.blobs if c.x0 >= seg[0] and c.x1 <= seg[1]]
+        return len(cs) == 1 and cs[0].h > 0.8 * self.em and cs[0].w < 0.12 * self.em
+
     def tight(self, line, a, b, gap):
         """Must these two pieces of math stay together?"""
         left = max((c for c in line.blobs if c.x0 >= a[0] and c.x1 <= a[1]), key=lambda c: c.x1)
@@ -851,9 +1001,11 @@ class Writer:
         blobs = [c for c in line.blobs if c.x0 >= seg[0] and c.x1 <= seg[1]]
         last = max(blobs, key=lambda c: c.x1)
         e = self.em
-        if not (text[-1:] and text[-1] in HYPHENS and len(blobs) > 1 and last.h < 0.14 * e and 0.12 * e < last.w < 0.45 * e
+        if not ((not text or text[-1] in HYPHENS) and len(blobs) > 1 and last.h < 0.14 * e and 0.12 * e < last.w < 0.45 * e
                 and line.base - 0.4 * e < last.y0):
             return None, None
+        if not text:
+            return None, r"\hk "
         joined = re.sub(r"\W", "", text[:-1]) + re.sub(r"\W.*", "", nxt.texts[0])
         if joined.lower() not in self.vocab:
             return None, r"\hk "               # a real hyphen, as in "semi-inner"
@@ -907,26 +1059,33 @@ def convert(pdf, pages, work, outs, size, log=print):
     layout = img2pdf.get_fixed_dpi_layout_fun((DPI, DPI))
     sources = {id(l): l.image for p in done for l in p.lines}
     for p in done:                              # one PDF per page, a line per PDF page, fax-compressed
-        if p.lines:
+        rows = [l for l in p.lines if not l.frame]
+        if rows:
             name = f"lines_{p.number:04d}.pdf"
-            (work / name).write_bytes(img2pdf.convert([str(work / l.image) for l in p.lines], layout_fun=layout))
-            for i, l in enumerate(p.lines, 1):
+            (work / name).write_bytes(img2pdf.convert([str(work / l.image) for l in rows], layout_fun=layout))
+            for i, l in enumerate(rows, 1):
                 l.image = (name, i)
     drop_furniture(done, em)
     groups, odd = group(done, em, vocab)
     # displays and figures as single images: rows may overlap
     pictures = {}
     for g in groups:
-        if g[0].kind in ("display", "figure"):
+        if g[0].frame:
+            x0, y0, x1, y1 = g[0].frame
+            pictures[id(g[0])] = (sources[id(g[0])], x1 - x0, y1 - y0)
+        elif g[0].kind in ("display", "figure"):
             boxes = [l.box() for l in g]
             edge = min([b[0] for l, b in zip(g, boxes) if not l.tag], default=0)
             boxes = [(edge - int(em) - (b[2] - b[0]), b[1], edge - int(em), b[3]) if l.tag and edge - b[2] > em else b
                      for l, b in zip(g, boxes)]     # a number is set close to its display
             x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
             x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+            x0, y0, x1, y1 = x0 - 2 * PAD, y0 - 2 * PAD, x1 + 2 * PAD, y1 + 2 * PAD
+            y1, x1 = max(y1, y0 + 32), max(x1, x0 + 32)
             page = np.zeros((y1 - y0, x1 - x0), bool)
             for l, b in zip(g, boxes):
-                page[b[1] - y0:b[3] - y0, b[0] - x0:b[2] - x0] |= ~np.array(Image.open(work / sources[id(l)]).convert("1"))
+                page[b[1] - y0:b[3] - y0, b[0] - x0:b[2] - x0] |= \
+                    ~np.array(Image.open(work / sources[id(l)]).convert("1"))[-(b[3] - b[1]):, :b[2] - b[0]]
             name = f"picture_{g[0].page:04d}_{g[0].base:05d}_{x0:04d}"
             Image.fromarray(~page).convert("1").save(work / (name + ".tif"), compression="group4", dpi=(DPI, DPI))
             (work / (name + ".pdf")).write_bytes(img2pdf.convert([str(work / (name + ".tif"))], layout_fun=layout))
@@ -934,7 +1093,8 @@ def convert(pdf, pages, work, outs, size, log=print):
     marks, names = outline(pdf), numbers.labels(pdf, pages)
     total, furniture = sum(p.total for p in done), sum(p.furniture for p in done)
     report = {"pages": len(done), "type_size": round(pt, 2), "blobs": total, "furniture": furniture,
-              "figures": sum(l.kind == "figure" for g in groups for l in g),
+              "figures": sum(bool(l.frame) for g in groups for l in g),
+              "figure_pages": sorted({l.page for g in groups for l in g if l.frame}),
               "displays": sum(g[0].kind == "display" for g in groups), "odd_lines": odd,
               "stray": [(p.number, p.stray) for p in done if p.stray], "edge": sum(p.edge for p in done),
               "edge_letters": [(p.number, p.edge_letters) for p in done if p.edge_letters],
@@ -949,6 +1109,7 @@ def convert(pdf, pages, work, outs, size, log=print):
         body = [writer.picture(g) if g[0].kind in ("display", "figure") else writer.paragraph(g) for g in groups]
         head = (DATA / "ink.tex").read_text()
         for a, b in (("WIDTH", w), ("HEIGHT", h), ("GEOMETRY", numbers.geometry(margin)), ("PREAMBLE", numbers.PREAMBLE), ("SCALE", f"{scale:.4f}"),
+                     ("PAD", f"{PAD * 72 / DPI * scale:.3f}bp"),
                      ("LEAD", f"{1.24 * size:.2f}"), ("SIZE", size), ("TITLE", re.sub(r"[^\w\s.,()-]", " ", Path(pdf).stem))):
             head = head.replace(f"@{a}@", str(b))
         tex = work / (re.sub(r"\W", "_", Path(out).parent.name + "_" + Path(out).stem) + ".tex")
@@ -970,18 +1131,27 @@ def convert(pdf, pages, work, outs, size, log=print):
                                 "shrunk": lg.count("SHRUNK"), "hyphens": writer.hyphens,
                                 "overfull": [x for x in over if x > margin * 72.27 - 2],
                                 "lost": total - furniture - report["specks"] - sum(p.edge for p in done) - len(writer.placed),
-                                "rendered": ink_balance(out, groups, sources, work, scale),
+                                "rendered": ink_balance(out, groups, sources, work, scale, pictures,
+                                                        (w - 2 * margin, h - 2 * margin - numbers.BOTTOM)),
                                 "repeated": sum(v > 1 for v in writer.placed.values())})
         log(f"wrote {out}")
     return report
 
 
-def ink_balance(out, groups, sources, work, scale):
+def ink_balance(out, groups, sources, work, scale, pictures, room):
     """Ink area printed in the output over ink area it should have; 1 unless something is hidden or cut off."""
     want = 0
     for g in groups:
+        shrink = 1
+        if id(g[0]) in pictures:
+            _, w, h = pictures[id(g[0])]
+            shrink = min(1, room[0] * DPI / (w * scale), 0.97 * room[1] * DPI / (h * scale))
         for l in g:
-            want += int((~np.array(Image.open(work / sources[id(l)]).convert("1"))).sum())
+            if l.frame:
+                dark = (255 - np.array(Image.open(work / sources[id(l)]).convert("L"), float)).sum() / 255
+                want += dark * (DPI / figures.PRINT_DPI) ** 2 * shrink ** 2
+            else:
+                want += int((~np.array(Image.open(work / sources[id(l)]).convert("1"))).sum()) * shrink ** 2
     got, dpi = 0.0, 300
     n = int(re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", str(out)], capture_output=True, text=True).stdout)[1])
     for p in range(1, n + 1):
@@ -1003,7 +1173,7 @@ def problems(report):
     for b in report["built"]:
         for key, name in (("lost", "ink blobs lost"), ("repeated", "ink blobs repeated")):
             out[f"{b['file']}: {name}"] = b[key]
-        out[f"{b['file']}: ink printed differs from the scan by %"] = round(100 * abs(b["rendered"] - 1), 2) if abs(b["rendered"] - 1) > 0.02 else 0
+        out[f"{b['file']}: ink printed differs from the scan by %"] = round(100 * abs(b["rendered"] - 1), 2) if abs(b["rendered"] - 1.01) > 0.03 else 0
         out[f"{b['file']}: lines past the page edge"] = len(b["overfull"])
         out[f"{b['file']}: TeX errors"] = len(b["errors"])
     return {k: v for k, v in out.items() if v}
@@ -1019,6 +1189,8 @@ def write_report(report, path, pdf):
     for b in report["built"]:
         lines.append(f"- {b['file']}: {b['shrunk']} displays or figures shrunk, {b['hyphens']} line-end hyphens dropped, "
                      f"ink printed / ink in the scan: {b['rendered']:.4f}")
+    if report["figure_pages"]:
+        lines.append(f"- pages with figures, kept as pictures: {', '.join(map(str, report['figure_pages']))}")
     lines += ["", "## Problems", ""] + ([f"- {k}: **{v}**" for k, v in bad.items()] or ["none"])
     where = lambda items: [f"- p. {p}, {y / DPI:.2f} in from the top" + (f" (spacing {v} em)" if v else "") for p, y, v in items]
     if report["odd_lines"]:

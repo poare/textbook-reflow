@@ -10,7 +10,7 @@
 \AddToHook{shipout/before}{\immediate\write-1{PAGES \the\value{page} \firstmark\space\botmark\space}}
 @TABLES@
 % piece of a line: #1 page of #2, #3 viewport, #4 height above the baseline
-\newcommand\w[4]{\leavevmode\raise#4\hbox{\includegraphics[page=#1,viewport=#3,clip,scale=@SCALE@]{#2}}}
+\newcommand\w[4]{\leavevmode\kern-@PAD@\raise#4\hbox{\includegraphics[page=#1,viewport=#3,clip,scale=@SCALE@]{#2}}\kern-@PAD@}
 \newcommand\wide[4]{\par\noindent\resizebox{\linewidth}{!}{\includegraphics[page=#1,viewport=#3,clip]{#2}}\par\noindent}
 \newcommand\g[2]{\includegraphics[page=#1,scale=@SCALE@]{#2}}
 % spaces: between words, between a word and math, inside math (breakable or not)
@@ -26,7 +26,7 @@
 % display or figure: #1 x #2 bp, file #3
 \newcommand\D[3]{{\par\nobreak\vskip4pt plus2pt\noindent
   \sbox0{\includegraphics[scale=@SCALE@]{#3}}%
-  \dimen0=\wd0 \ifdim\dimen0>\linewidth\typeout{SHRUNK}\sbox0{\resizebox{\linewidth}{!}{\usebox0}}\fi
+  \dimen0=\wd0 \ifdim\dimen0>\linewidth\ifdim\ht0>3pt\typeout{SHRUNK}\fi\sbox0{\resizebox{\linewidth}{!}{\usebox0}}\fi
   \ifdim\ht0>.97\textheight\typeout{SHRUNK}\sbox0{\resizebox{!}{.97\textheight}{\usebox0}}\fi
   \hbox to\linewidth{\hss\usebox0\hss}\par\vskip4pt plus2pt}}
 \parskip=3pt plus2pt \lineskip=1.2pt \lineskiplimit=.6pt
