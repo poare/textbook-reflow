@@ -1,0 +1,19 @@
+# book content never goes in this repository
+*.pdf
+*.epub
+*.png
+*.jpg
+*.jpeg
+*.reflow/
+out/
+
+# LaTeX and Python by-products
+*.aux
+*.log
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+build/
+.DS_Store

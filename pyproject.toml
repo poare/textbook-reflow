@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "textbook-reflow"
+version = "0.1.0"
+description = "Re-typeset TeX-made PDF textbooks for small e-readers, checking every formula against the original"
+requires-python = ">=3.10"
+dependencies = ["marker-pdf>=2.2", "pdfminer.six", "rapidfuzz", "numpy", "pillow"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+reflow = "reflow.cli:main"
+
+[tool.setuptools]
+packages = ["reflow"]
+
+[tool.setuptools.package-data]
+reflow = ["data/*"]
