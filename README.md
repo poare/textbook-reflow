@@ -9,15 +9,22 @@ There are two methods, chosen automatically. Each gives one PDF of the whole boo
 
 ## Install
 
-Requires Python 3.10+, a TeX distribution and [poppler](https://poppler.freedesktop.org). TeX-made PDFs also need [pandoc](https://pandoc.org) and [llama.cpp](https://github.com/ggml-org/llama.cpp). On a Mac:
+Requires Python 3.10+, a TeX distribution and [poppler](https://poppler.freedesktop.org). On a Mac:
 
 ```bash
-brew install pandoc poppler llama.cpp
+brew install poppler
 python3 -m venv .venv
 .venv/bin/pip install -e .
 ```
 
-The first run on a TeX-made PDF downloads the OCR model.
+That is enough for scans. Re-typesetting TeX-made PDFs also needs [pandoc](https://pandoc.org), [llama.cpp](https://github.com/ggml-org/llama.cpp) and the OCR package [Marker](https://github.com/datalab-to/marker):
+
+```bash
+brew install pandoc llama.cpp
+.venv/bin/pip install -e '.[ocr]'
+```
+
+The first run on a TeX-made PDF downloads the OCR model. Marker's code is Apache 2.0; its model weights are free for personal and research use (see its license).
 
 ## Usage
 
@@ -27,10 +34,11 @@ The first run on a TeX-made PDF downloads the OCR model.
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--device NAME` | `paperwhite`, `move`, or `WxH` in inches; may be repeated | `paperwhite` |
+| `--device NAME` | the screen: see [Your e-reader](#your-e-reader); may be repeated | `paperwhite` |
+| `--margin 0.13` | page margin in inches | per device |
 | `--pages 30-55,149` | PDF pages to convert, counting from 1 | all |
 | `--size 10` | body text in points: 8, 9, 10, 11, 12, 14, 17, 20, or any size for scans | 10 |
-| `--out DIR` | where the results go, as `DIR/paperwhite/book.pdf`, `DIR/remarkable-move/book.pdf` | the book's folder |
+| `--out DIR` | where the results go, one folder per device: `DIR/paperwhite/book.pdf` | the book's folder |
 | `--work DIR` | where intermediate files go | `~/.cache/textbook-reflow/<book>` |
 | `--chunk 20` | pages per OCR chunk | 20 |
 | `--dpi 192` | OCR resolution | 192 |
@@ -42,6 +50,34 @@ TeX-made PDFs take roughly 20 s per page on an M3 Max, nearly all of it OCR; sca
 Each run writes `report.md` in the work folder and exits with code 1 if it lists any problem: formulas that could not be repaired, crops that clip a symbol or show a neighbor, any difference between the finished PDF and the book, text off the page, or TeX errors. For scans it lists marks and fractions that may have been attached to the wrong line, irregularly spaced lines and any ink lost or removed. Read it before trusting the result.
 
 Each page of the result shows the printed page numbers of the book it holds, such as 46–47, in the corner. They are also stored as page labels, so "go to page 46" works in readers that support labels, and as bookmarks every ten pages.
+
+## Your e-reader
+
+The result is a PDF whose pages are exactly the size of the screen, so it fills the screen at 100% with no zooming or panning. Built in:
+
+| `--device` | Screen | Output folder |
+|---|---|---|
+| `paperwhite` | Kindle Paperwhite 12 (2024), 1264 × 1680 at 300 ppi | `paperwhite/` |
+| `move` | reMarkable Paper Pro Move, 954 × 1696 at 264 ppi | `remarkable-move/` |
+
+For any other reader, give its screen in pixels and pixels per inch, from the maker's spec sheet, held upright:
+
+```bash
+.venv/bin/reflow book.pdf --device 1404x1872@226
+```
+
+or in inches as `--device 6.2x8.3`. If the reader keeps a toolbar or status bar on screen, subtract its height. For landscape, swap the two numbers.
+
+To give a screen a name, add a line to `DEVICES` at the top of [`reflow/build.py`](reflow/build.py) (and, if the folder should have another name, to `FOLDERS` below it):
+
+```python
+DEVICES = {
+    ...
+    "remarkable2": (6.21, 8.28, 0.15),     # width, height, margin in inches: 1404 / 226, 1872 / 226
+}
+```
+
+The other things to choose are the type size (`--size`; scans take any size) and the margin (`--margin`). The output is always PDF: the math is set as TeX or kept as pictures of the page, which EPUB readers do not handle well.
 
 ## Pipeline
 
@@ -79,3 +115,5 @@ Page numbers (`numbers.py`) are read from the running heads of the book's text l
 ```
 
 The tests use small made-up documents and need TeX, pandoc and poppler, but no OCR. Book content is kept out of this repository by `.gitignore`.
+
+Use it on books you own. The converted files are copies of the book, for your own reading.

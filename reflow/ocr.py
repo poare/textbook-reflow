@@ -18,7 +18,7 @@ def _marker():
 def check_tools():
     missing = []
     if not _marker():
-        missing.append("marker_single (pip install marker-pdf)")
+        missing.append("marker_single (pip install -e '.[ocr]')")
     if not (os.environ.get("LLAMA_CPP_BINARY") or shutil.which("llama-server")):
         missing.append("llama-server (brew install llama.cpp, or set LLAMA_CPP_BINARY)")
     return missing

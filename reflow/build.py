@@ -9,11 +9,16 @@ from . import numbers
 
 DATA = Path(__file__).with_name("data")
 
-# page width, page height, margin (inches)
+# ---------------------------------------------------------------------------------------------------------
+# E-readers. To add yours, add a line: a name, then the screen's width, height and margin in inches,
+# upright. Width is the screen's pixels across divided by its pixels per inch (ppi); height likewise.
+# Without a line here, --device 1404x1872@226 (pixels and ppi) or --device 6.2x8.3 (inches) works too.
+# ---------------------------------------------------------------------------------------------------------
 DEVICES = {
     "paperwhite": (4.21, 5.60, 0.15),       # Kindle Paperwhite 12: 1264 x 1680, 300 ppi
     "move": (3.61, 6.42, 0.12),             # reMarkable Paper Pro Move: 954 x 1696, 264 ppi
 }
+MARGIN = 0.13                               # inches, for a screen given on the command line
 
 
 SIZES = (8, 9, 10, 11, 12, 14, 17, 20)            # what the extarticle class offers
@@ -22,13 +27,16 @@ SIZES = (8, 9, 10, 11, 12, 14, 17, 20)            # what the extarticle class of
 FOLDERS = {"move": "remarkable-move"}              # output folder, where it differs from the device name
 
 
-def parse_device(s):
+def parse_device(s, margin=None):
+    """(name, (width, height, margin)) from a name in DEVICES, WxH in inches, or WxH@ppi in pixels."""
     if s in DEVICES:
-        return s, DEVICES[s]
-    m = re.fullmatch(r"([\d.]+)x([\d.]+)", s)
+        w, h, m = DEVICES[s]
+        return s, (w, h, m if margin is None else margin)
+    m = re.fullmatch(r"([\d.]+)x([\d.]+)(?:@([\d.]+))?", s)
     if not m:
-        raise ValueError(f"unknown device {s!r}: use {', '.join(DEVICES)}, or WxH in inches")
-    return s, (float(m[1]), float(m[2]), 0.13)
+        raise ValueError(f"unknown device {s!r}: use {', '.join(DEVICES)}, WxH in inches, or WxH@ppi in pixels")
+    ppi = float(m[3] or 1)
+    return s, (round(float(m[1]) / ppi, 3), round(float(m[2]) / ppi, 3), MARGIN if margin is None else margin)
 
 
 def mark_chunks(asts):

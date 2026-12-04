@@ -5,11 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "textbook-reflow"
 version = "0.1.0"
-description = "Re-typeset TeX-made PDF textbooks for small e-readers, checking every formula against the original"
+description = "Reflow PDF textbooks, TeX-made or scanned, for small e-reader screens"
 requires-python = ">=3.10"
-dependencies = ["marker-pdf>=2.2", "pdfminer.six", "rapidfuzz", "numpy", "pillow", "scipy", "img2pdf"]
+dependencies = ["pdfminer.six", "rapidfuzz", "numpy", "pillow", "scipy", "img2pdf"]
 
 [project.optional-dependencies]
+ocr = ["marker-pdf>=2.2"]                          # only for re-typesetting TeX-made PDFs
 test = ["pytest"]
 
 [project.scripts]

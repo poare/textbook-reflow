@@ -134,10 +134,12 @@ def write_report(reports, built, path, pdf, unchecked):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="reflow", description="Re-typeset a TeX-made PDF for a small screen.")
+    ap = argparse.ArgumentParser(prog="reflow", description="Reflow a PDF textbook for a small e-reader screen.")
     ap.add_argument("pdf", type=Path)
     ap.add_argument("--device", action="append", metavar="NAME",
-                    help=f"{', '.join(build.DEVICES)}, or WxH in inches; repeatable (default: paperwhite)")
+                    help=f"{', '.join(build.DEVICES)}, WxH in inches, or WxH@ppi in pixels, e.g. 1404x1872@226; "
+                         "repeatable (default: paperwhite). Add your own to DEVICES in reflow/build.py")
+    ap.add_argument("--margin", type=float, metavar="IN", help="page margin in inches, for every device")
     ap.add_argument("--pages", help="1-based PDF pages, e.g. 30-55,149 (default: all)")
     ap.add_argument("--size", type=float, default=10, help="body text in points (default 10; 8, 9, 10, 11, 12, 14, 17 "
                     "or 20, or any size with --ink)")
@@ -169,7 +171,10 @@ def main(argv=None):
                                    if not shutil.which(t)]
     if missing:
         raise SystemExit("missing: " + ", ".join(missing))
-    devices = [build.parse_device(d) for d in (args.device or ["paperwhite"])]
+    try:
+        devices = [build.parse_device(d, args.margin) for d in (args.device or ["paperwhite"])]
+    except ValueError as e:
+        raise SystemExit(str(e))
     pages = parse_pages(args.pages, page_count(pdf))
     args.out = (args.out or pdf.parent).resolve()
     work = (args.work or Path.home() / ".cache" / "textbook-reflow" / pdf.stem).resolve()
