@@ -125,5 +125,10 @@ PREAMBLE = r"""\usepackage{bookmark}\bookmarksetup{open=false}
 """
 
 
-def geometry(margin):
-    return f"margin={margin}in,bottom={margin + BOTTOM:.3f}in,footskip={margin + BOTTOM - FOOT:.3f}in,headsep=0pt,headheight=0pt"
+def gap(top, size):
+    """Inches taken by `top` lines of text at this type size (top: [] or [lines], as a device gives it)."""
+    return (top[0] if top else 0) * 1.22 * size / 72.27
+
+
+def geometry(margin, gap=0.0):
+    return f"margin={margin}in,top={margin + gap:.3f}in,bottom={margin + BOTTOM:.3f}in,footskip={margin + BOTTOM - FOOT:.3f}in,headsep=0pt,headheight=0pt"

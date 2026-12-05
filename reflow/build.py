@@ -13,11 +13,13 @@ DATA = Path(__file__).with_name("data")
 # E-readers. To add yours, add a line: a name, then the screen's width, height and margin in inches,
 # upright. Width is the screen's pixels across divided by its pixels per inch (ppi); height likewise.
 # Without a line here, --device 1404x1872@226 (pixels and ppi) or --device 6.2x8.3 (inches) works too.
+# TOP leaves room at the top of every page, in lines of text, for a toolbar that the reader shows there.
 # ---------------------------------------------------------------------------------------------------------
 DEVICES = {
     "paperwhite": (4.21, 5.60, 0.15),       # Kindle Paperwhite 12: 1264 x 1680, 300 ppi
     "move": (3.61, 6.42, 0.12),             # reMarkable Paper Pro Move: 954 x 1696, 264 ppi
 }
+TOP = {"move": 2}                           # the Move's toolbar covers about two lines
 MARGIN = 0.13                               # inches, for a screen given on the command line
 
 
@@ -27,16 +29,19 @@ SIZES = (8, 9, 10, 11, 12, 14, 17, 20)            # what the extarticle class of
 FOLDERS = {"move": "remarkable-move"}              # output folder, where it differs from the device name
 
 
-def parse_device(s, margin=None):
-    """(name, (width, height, margin)) from a name in DEVICES, WxH in inches, or WxH@ppi in pixels."""
+def parse_device(s, margin=None, top=None):
+    """(name, (width, height, margin, top)) from a name in DEVICES, WxH in inches, or WxH@ppi in pixels.
+
+    top: lines of text to leave empty at the top of each page (default: TOP for the device, else 0)."""
+    top = TOP.get(s, 0) if top is None else top
     if s in DEVICES:
         w, h, m = DEVICES[s]
-        return s, (w, h, m if margin is None else margin)
+        return s, (w, h, m if margin is None else margin, top)
     m = re.fullmatch(r"([\d.]+)x([\d.]+)(?:@([\d.]+))?", s)
     if not m:
         raise ValueError(f"unknown device {s!r}: use {', '.join(DEVICES)}, WxH in inches, or WxH@ppi in pixels")
     ppi = float(m[3] or 1)
-    return s, (round(float(m[1]) / ppi, 3), round(float(m[2]) / ppi, 3), MARGIN if margin is None else margin)
+    return s, (round(float(m[1]) / ppi, 3), round(float(m[2]) / ppi, 3), MARGIN if margin is None else margin, top)
 
 
 def mark_chunks(asts):
@@ -55,7 +60,7 @@ def mark_chunks(asts):
 
 def build(ast, work, pdf, out, device, size, title, tables=""):
     """tables: from numbers.tables, once it is known which pages of the book each page of the output holds."""
-    w, h, margin = device
+    w, h, margin, *top = device
     stem = "book_" + re.sub(r"\W", "_", Path(out).parent.name + "_" + Path(out).stem)
     link = work / "book.pdf"
     if link.is_symlink():
@@ -67,7 +72,7 @@ def build(ast, work, pdf, out, device, size, title, tables=""):
     tex = work / f"{stem}.tex"
     head = (DATA / "book.tex").read_text()
     title = re.sub(r"[^\w\s.,()-]", " ", title)
-    for a, b in (("SIZE", size), ("WIDTH", w), ("HEIGHT", h), ("GEOMETRY", numbers.geometry(margin)),
+    for a, b in (("SIZE", size), ("WIDTH", w), ("HEIGHT", h), ("GEOMETRY", numbers.geometry(margin, numbers.gap(top, size))),
                  ("TITLE", title), ("PREAMBLE", numbers.PREAMBLE), ("TABLES", tables)):
         head = head.replace(f"@{a}@", str(b))
     tex.write_text(head + body + "\n\\end{document}\n")

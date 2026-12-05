@@ -36,6 +36,7 @@ The first run on a TeX-made PDF downloads the OCR model. Marker's code is Apache
 |---|---|---|
 | `--device NAME` | the screen: see [Your e-reader](#your-e-reader); may be repeated | `paperwhite` |
 | `--margin 0.13` | page margin in inches | per device |
+| `--top 2` | lines to leave empty at the top of each page, for the reader's toolbar | 2 on the Move, else 0 |
 | `--pages 30-55,149` | PDF pages to convert, counting from 1 | all |
 | `--size 10` | body text in points: 8, 9, 10, 11, 12, 14, 17, 20, or any size for scans | 10 |
 | `--out DIR` | where the results go, one folder per device: `DIR/paperwhite/book.pdf` | the book's folder |
@@ -66,9 +67,9 @@ For any other reader, give its screen in pixels and pixels per inch, from the ma
 .venv/bin/reflow book.pdf --device 1404x1872@226
 ```
 
-or in inches as `--device 6.2x8.3`. If the reader keeps a toolbar or status bar on screen, subtract its height. For landscape, swap the two numbers.
+or in inches as `--device 6.2x8.3`. If the reader shows a toolbar or status bar at the top, `--top 2` leaves two lines' room for it on every page (the Move gets this by default; `--top 0` turns it off). For landscape, swap the two numbers.
 
-To give a screen a name, add a line to `DEVICES` at the top of [`reflow/build.py`](reflow/build.py) (and, if the folder should have another name, to `FOLDERS` below it):
+To give a screen a name, add a line to `DEVICES` at the top of [`reflow/build.py`](reflow/build.py) (and, if it needs room for a toolbar, to `TOP`; if the folder should have another name, to `FOLDERS`):
 
 ```python
 DEVICES = {

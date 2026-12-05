@@ -140,6 +140,8 @@ def main(argv=None):
                     help=f"{', '.join(build.DEVICES)}, WxH in inches, or WxH@ppi in pixels, e.g. 1404x1872@226; "
                          "repeatable (default: paperwhite). Add your own to DEVICES in reflow/build.py")
     ap.add_argument("--margin", type=float, metavar="IN", help="page margin in inches, for every device")
+    ap.add_argument("--top", type=float, metavar="LINES", help="lines to leave empty at the top of each page, "
+                    "for a toolbar (default: 2 on the Move, else 0)")
     ap.add_argument("--pages", help="1-based PDF pages, e.g. 30-55,149 (default: all)")
     ap.add_argument("--size", type=float, default=10, help="body text in points (default 10; 8, 9, 10, 11, 12, 14, 17 "
                     "or 20, or any size with --ink)")
@@ -172,7 +174,7 @@ def main(argv=None):
     if missing:
         raise SystemExit("missing: " + ", ".join(missing))
     try:
-        devices = [build.parse_device(d, args.margin) for d in (args.device or ["paperwhite"])]
+        devices = [build.parse_device(d, args.margin, args.top) for d in (args.device or ["paperwhite"])]
     except ValueError as e:
         raise SystemExit(str(e))
     pages = parse_pages(args.pages, page_count(pdf))

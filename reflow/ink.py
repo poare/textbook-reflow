@@ -1040,7 +1040,7 @@ def outline(pdf):
 
 
 def convert(pdf, pages, work, outs, size, log=print):
-    """Reflow pages of a scan. outs: [(path, (width, height, margin))]. Returns a report."""
+    """Reflow pages of a scan. outs: [(path, (width, height, margin[, top lines]))]. Returns a report."""
     work = Path(work) / "ink"
     work.mkdir(parents=True, exist_ok=True)
     vocab = vocabulary(pdf, pages[0], pages[-1])
@@ -1102,13 +1102,14 @@ def convert(pdf, pages, work, outs, size, log=print):
               "suspects": [(p.number, x, y) for p in done for x, y in p.suspects], "built": [],
               "specks": sum(len(p.specks) for p in done), "halves": sorted({(p.number, y) for p in done for l, y in p.halves if l.kind == "text"}),
               "misfits": [(p.number, y) for p in done for l, y in p.misfits if l.kind == "text"]}
-    for out, (w, h, margin) in outs:
+    for out, (w, h, margin, *top) in outs:
+        room = numbers.gap(top, size)
         def pagemark(n, seen=set(p.number for p in done)):
             return "".join(r"\B{%d}{%d}{%s}" % (lev - 1, i, t) for i, (lev, t, q) in enumerate(marks) if q == n)
         writer = Writer(em, scale, (w - 2 * margin) * 72, vocab, pagemark, pictures)
         body = [writer.picture(g) if g[0].kind in ("display", "figure") else writer.paragraph(g) for g in groups]
         head = (DATA / "ink.tex").read_text()
-        for a, b in (("WIDTH", w), ("HEIGHT", h), ("GEOMETRY", numbers.geometry(margin)), ("PREAMBLE", numbers.PREAMBLE), ("SCALE", f"{scale:.4f}"),
+        for a, b in (("WIDTH", w), ("HEIGHT", h), ("GEOMETRY", numbers.geometry(margin, room)), ("PREAMBLE", numbers.PREAMBLE), ("SCALE", f"{scale:.4f}"),
                      ("PAD", f"{PAD * 72 / DPI * scale:.3f}bp"),
                      ("LEAD", f"{1.24 * size:.2f}"), ("SIZE", size), ("TITLE", re.sub(r"[^\w\s.,()-]", " ", Path(pdf).stem))):
             head = head.replace(f"@{a}@", str(b))
@@ -1132,7 +1133,7 @@ def convert(pdf, pages, work, outs, size, log=print):
                                 "overfull": [x for x in over if x > margin * 72.27 - 2],
                                 "lost": total - furniture - report["specks"] - sum(p.edge for p in done) - len(writer.placed),
                                 "rendered": ink_balance(out, groups, sources, work, scale, pictures,
-                                                        (w - 2 * margin, h - 2 * margin - numbers.BOTTOM)),
+                                                        (w - 2 * margin, h - 2 * margin - numbers.BOTTOM - room)),
                                 "repeated": sum(v > 1 for v in writer.placed.values())})
         log(f"wrote {out}")
     return report
